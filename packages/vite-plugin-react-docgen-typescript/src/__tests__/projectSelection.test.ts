@@ -218,53 +218,56 @@ describe("file-selection contract", () => {
     ["include", ["**/*.tsx", /x/], /"include".*index 1.*RegExp/i],
     ["exclude", [42], /"exclude".*index 0.*number/i],
     ["include", Array(1), /"include".*index 0.*undefined/i],
-  ])("rejects invalid %s patterns during configuration", async (optionName, value, expectedMessage) => {
-    const root = createTemporaryDirectory();
-    const plugin = await createPlugin({
-      [optionName]: value,
-    } as unknown as Options);
+  ])(
+    "rejects invalid %s patterns during configuration",
+    async (optionName, value, expectedMessage) => {
+      const root = createTemporaryDirectory();
+      const plugin = await createPlugin({
+        [optionName]: value,
+      } as unknown as Options);
 
-    await expect(runConfigResolved(plugin, root)).rejects.toThrowError(
-      expectedMessage,
-    );
-    await expect(runConfigResolved(plugin, root)).rejects.not.toThrowError(
-      /globSync|invalid pattern/i,
-    );
-  });
+      await expect(runConfigResolved(plugin, root)).rejects.toThrowError(
+        expectedMessage,
+      );
+      await expect(runConfigResolved(plugin, root)).rejects.not.toThrowError(
+        /globSync|invalid pattern/i,
+      );
+    },
+  );
 
-  it.each([
-    "serve",
-    "build",
-  ] as const)("keeps include: [] as a no-load no-op in %s", async (command) => {
-    vi.resetModules();
-    let typescriptLoads = 0;
-    let docgenLoads = 0;
+  it.each(["serve", "build"] as const)(
+    "keeps include: [] as a no-load no-op in %s",
+    async (command) => {
+      vi.resetModules();
+      let typescriptLoads = 0;
+      let docgenLoads = 0;
 
-    vi.doMock("typescript", async () => {
-      typescriptLoads += 1;
-      return vi.importActual("typescript");
-    });
-    vi.doMock("react-docgen-typescript", async () => {
-      docgenLoads += 1;
-      return vi.importActual("react-docgen-typescript");
-    });
+      vi.doMock("typescript", async () => {
+        typescriptLoads += 1;
+        return vi.importActual("typescript");
+      });
+      vi.doMock("react-docgen-typescript", async () => {
+        docgenLoads += 1;
+        return vi.importActual("react-docgen-typescript");
+      });
 
-    const root = createTemporaryDirectory();
-    const tsconfigPath = path.join(root, "tsconfig.json");
-    const componentPath = path.join(root, "Component.tsx");
-    const warn = vi.fn();
-    writeFileSync(tsconfigPath, "{}");
-    writeFileSync(componentPath, componentSource);
-    const plugin = await createPlugin({ include: [], tsconfigPath });
+      const root = createTemporaryDirectory();
+      const tsconfigPath = path.join(root, "tsconfig.json");
+      const componentPath = path.join(root, "Component.tsx");
+      const warn = vi.fn();
+      writeFileSync(tsconfigPath, "{}");
+      writeFileSync(componentPath, componentSource);
+      const plugin = await createPlugin({ include: [], tsconfigPath });
 
-    await runConfigResolved(plugin, root, command);
-    expect(
-      await runTransform(plugin, componentSource, componentPath, warn),
-    ).toBeUndefined();
-    expect(warn).not.toHaveBeenCalled();
-    expect(typescriptLoads).toBe(0);
-    expect(docgenLoads).toBe(0);
-  });
+      await runConfigResolved(plugin, root, command);
+      expect(
+        await runTransform(plugin, componentSource, componentPath, warn),
+      ).toBeUndefined();
+      expect(warn).not.toHaveBeenCalled();
+      expect(typescriptLoads).toBe(0);
+      expect(docgenLoads).toBe(0);
+    },
+  );
 
   it("still rejects a missing explicit tsconfig when include is empty", async () => {
     const root = createTemporaryDirectory();

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.4.7/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "assist": {
     "actions": {
       "source": {
@@ -11,16 +11,20 @@
     "includes": [
       "**",
       "!**/package.json",
+      "!**/*.md",
+      "!**/*.yml",
+      "!**/*.yaml",
+      "!**/*.svg",
       "!!plans",
       "!!.yarn",
-      "!!playground/.docgen-browser-*",
-      "!!**/dist"
+      "!!**/dist",
+      "!!benchmarks/storybook10/.docgen-browser-*"
     ]
   },
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "suspicious": {
         "noExplicitAny": "off"
       }

@@ -1,11 +1,7 @@
 export type Density = "compact" | "regular" | "comfortable";
 export type SurfaceTone = "neutral" | "brand" | "positive" | "critical";
 export type StatusTone =
-  | "neutral"
-  | "info"
-  | "success"
-  | "warning"
-  | "critical";
+  "neutral" | "info" | "success" | "warning" | "critical";
 
 export interface AnalyticsMeta {
   area: string;

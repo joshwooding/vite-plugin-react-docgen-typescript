@@ -10,7 +10,7 @@ on:
       - "yarn.lock"
       - "scripts/benchmark-storybook-browser.mjs"
       - "packages/vite-plugin-react-docgen-typescript/**"
-      - "playground/**"
+      - "benchmarks/storybook10/**"
   pull_request:
     paths:
       - ".github/workflows/storybook-browser-benchmark.yml"
@@ -18,7 +18,7 @@ on:
       - "yarn.lock"
       - "scripts/benchmark-storybook-browser.mjs"
       - "packages/vite-plugin-react-docgen-typescript/**"
-      - "playground/**"
+      - "benchmarks/storybook10/**"
 
 permissions:
   contents: read

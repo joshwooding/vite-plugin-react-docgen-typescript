@@ -1115,197 +1115,207 @@ export const Component = (_props: Props & Missing) => null;`;
     { hook: "handleHotUpdate", transformOther: false },
     { hook: "hotUpdate", transformOther: true },
     { hook: "handleHotUpdate", transformOther: true },
-  ] as const)("invalidates warm persistent-cache config edits through $hook (other component transformed: $transformOther)", async ({
-    hook,
-    transformOther,
-  }) => {
-    const directory = mkdtempSync(path.join(tmpdir(), "vite-rdt-warm-config-"));
-    const root = path.join(directory, "app");
-    mkdirSync(root);
-    const componentFile = path.join(root, "Component.tsx");
-    const otherComponentFile = path.join(root, "Other.tsx");
-    const configFile = path.join(root, "docgen.config.json");
-    const extendedConfigFile = path.join(directory, "base.json");
-    const unrelatedFile = path.join(root, "unrelated.json");
-    const source = "export const Component = () => null;";
-    writeFileSync(componentFile, source);
-    writeFileSync(otherComponentFile, source);
-    writeFileSync(configFile, '{"extends":"../base.json"}');
-    writeFileSync(extendedConfigFile, '{"compilerOptions":{"strict":false}}');
-    writeFileSync(unrelatedFile, "{}");
-    const options: Options = {
-      fileSystemCache: {
-        directory: path.join(directory, ".cache"),
-        enabled: true,
-      },
-      tsconfigPath: "docgen.config.json",
-    };
-    const state: BackendProjectState = {
-      configFiles: normalizeBoundaryPaths([configFile, extendedConfigFile]),
-      docgenFiles: [componentFile, otherComponentFile].sort(),
-      generation: 1,
-      trackedFiles: [componentFile, otherComponentFile].sort(),
-    };
-    const counters = { analyze: 0, create: 0 };
-    const factory: DocgenBackendFactory = {
-      async create() {
-        counters.create += 1;
-        // Another component's project need not list every cached proof config.
-        const activeState =
-          counters.create === 1
-            ? state
-            : { ...state, configFiles: [configFile] };
-        return {
-          async analyze({ fileName, revision }) {
-            counters.analyze += 1;
-            return {
-              components: [
-                {
-                  description: readFileSync(extendedConfigFile, "utf-8"),
-                  displayName: "Component",
-                  filePath: fileName,
-                  methods: [],
-                  props: {},
-                  targetExpression: "Component",
-                },
-              ],
-              dependencies: [fileName],
-              project: activeState,
-              revision,
-              status: "ok",
-            };
-          },
-          async dispose() {},
-          async initialize() {
-            return activeState;
-          },
-          async prepareCacheValidation({ fileName }) {
-            return { project: state, dependencies: [fileName] };
-          },
-          recordCacheHit() {},
-          async reset({ revision }) {
-            return { revision, status: "reset" };
-          },
-          async update({ change }) {
-            return {
-              project: activeState,
-              revision: change.revision,
-              status: "ready",
-            };
-          },
-        };
-      },
-      describe() {
-        return { cacheFingerprint: "warm-config/schema-1", id: "warm-config" };
-      },
-    };
-    const componentModule = { id: componentFile, url: componentFile };
-    const otherComponentModule = {
-      id: otherComponentFile,
-      url: otherComponentFile,
-    };
-    const modulesByFile = new Map([
-      [componentFile, new Set([componentModule])],
-      [otherComponentFile, new Set([otherComponentModule])],
-    ]);
-    const graph = {
-      getModulesByFile: (fileName: string) => modulesByFile.get(fileName),
-    };
-    const context = {
-      addWatchFile: vi.fn(),
-      environment: { moduleGraph: graph },
-      warn: vi.fn(),
-    };
-    const seedPlugin = createPlugin(options, factory);
-    const warmPlugin = createPlugin(options, factory);
-    const transform = () =>
-      runTransformHook(warmPlugin, context as never, source, componentFile);
-    const update = (file: string, timestamp: number) => {
-      const callback = warmPlugin[hook];
-      if (typeof callback !== "function") {
-        throw new Error(`Expected the ${hook} hook`);
-      }
-      return callback.call(
-        context as never,
-        {
-          file,
-          modules: [],
-          read: () => readFileSync(file, "utf-8"),
-          server: { moduleGraph: graph },
-          timestamp,
-          type: "update",
-        } as never,
+  ] as const)(
+    "invalidates warm persistent-cache config edits through $hook (other component transformed: $transformOther)",
+    async ({ hook, transformOther }) => {
+      const directory = mkdtempSync(
+        path.join(tmpdir(), "vite-rdt-warm-config-"),
       );
-    };
+      const root = path.join(directory, "app");
+      mkdirSync(root);
+      const componentFile = path.join(root, "Component.tsx");
+      const otherComponentFile = path.join(root, "Other.tsx");
+      const configFile = path.join(root, "docgen.config.json");
+      const extendedConfigFile = path.join(directory, "base.json");
+      const unrelatedFile = path.join(root, "unrelated.json");
+      const source = "export const Component = () => null;";
+      writeFileSync(componentFile, source);
+      writeFileSync(otherComponentFile, source);
+      writeFileSync(configFile, '{"extends":"../base.json"}');
+      writeFileSync(extendedConfigFile, '{"compilerOptions":{"strict":false}}');
+      writeFileSync(unrelatedFile, "{}");
+      const options: Options = {
+        fileSystemCache: {
+          directory: path.join(directory, ".cache"),
+          enabled: true,
+        },
+        tsconfigPath: "docgen.config.json",
+      };
+      const state: BackendProjectState = {
+        configFiles: normalizeBoundaryPaths([configFile, extendedConfigFile]),
+        docgenFiles: [componentFile, otherComponentFile].sort(),
+        generation: 1,
+        trackedFiles: [componentFile, otherComponentFile].sort(),
+      };
+      const counters = { analyze: 0, create: 0 };
+      const factory: DocgenBackendFactory = {
+        async create() {
+          counters.create += 1;
+          // Another component's project need not list every cached proof config.
+          const activeState =
+            counters.create === 1
+              ? state
+              : { ...state, configFiles: [configFile] };
+          return {
+            async analyze({ fileName, revision }) {
+              counters.analyze += 1;
+              return {
+                components: [
+                  {
+                    description: readFileSync(extendedConfigFile, "utf-8"),
+                    displayName: "Component",
+                    filePath: fileName,
+                    methods: [],
+                    props: {},
+                    targetExpression: "Component",
+                  },
+                ],
+                dependencies: [fileName],
+                project: activeState,
+                revision,
+                status: "ok",
+              };
+            },
+            async dispose() {},
+            async initialize() {
+              return activeState;
+            },
+            async prepareCacheValidation({ fileName }) {
+              return { project: state, dependencies: [fileName] };
+            },
+            recordCacheHit() {},
+            async reset({ revision }) {
+              return { revision, status: "reset" };
+            },
+            async update({ change }) {
+              return {
+                project: activeState,
+                revision: change.revision,
+                status: "ready",
+              };
+            },
+          };
+        },
+        describe() {
+          return {
+            cacheFingerprint: "warm-config/schema-1",
+            id: "warm-config",
+          };
+        },
+      };
+      const componentModule = { id: componentFile, url: componentFile };
+      const otherComponentModule = {
+        id: otherComponentFile,
+        url: otherComponentFile,
+      };
+      const modulesByFile = new Map([
+        [componentFile, new Set([componentModule])],
+        [otherComponentFile, new Set([otherComponentModule])],
+      ]);
+      const graph = {
+        getModulesByFile: (fileName: string) => modulesByFile.get(fileName),
+      };
+      const context = {
+        addWatchFile: vi.fn(),
+        environment: { moduleGraph: graph },
+        warn: vi.fn(),
+      };
+      const seedPlugin = createPlugin(options, factory);
+      const warmPlugin = createPlugin(options, factory);
+      const transform = () =>
+        runTransformHook(warmPlugin, context as never, source, componentFile);
+      const update = (file: string, timestamp: number) => {
+        const callback = warmPlugin[hook];
+        if (typeof callback !== "function") {
+          throw new Error(`Expected the ${hook} hook`);
+        }
+        return callback.call(
+          context as never,
+          {
+            file,
+            modules: [],
+            read: () => readFileSync(file, "utf-8"),
+            server: { moduleGraph: graph },
+            timestamp,
+            type: "update",
+          } as never,
+        );
+      };
 
-    try {
-      // @ts-expect-error Focused harness supplies only the resolved fields used.
-      await seedPlugin.configResolved?.({ command: "serve", root });
-      const seeded = await runTransformHook(
-        seedPlugin,
-        context as never,
-        source,
-        componentFile,
-      );
-      expect(seeded).toEqual({
-        code: expect.stringContaining("false"),
-        map: null,
-      });
-      if (typeof seedPlugin.closeBundle === "function") {
-        await seedPlugin.closeBundle.call({} as never);
-      }
-      // @ts-expect-error Focused harness supplies only the resolved fields used.
-      await warmPlugin.configResolved?.({ command: "serve", root });
-      expect(await transform()).toEqual(seeded);
-      expect(counters).toEqual({ analyze: 1, create: 2 });
-      for (const file of [componentFile, configFile, extendedConfigFile]) {
-        expect(context.addWatchFile).toHaveBeenCalledWith(normalizePath(file));
-      }
-
-      writeFileSync(unrelatedFile, '{"changed":true}');
-      expect(await update(unrelatedFile, 1)).toBeUndefined();
-      expect(await transform()).toEqual(seeded);
-      expect(counters).toEqual({ analyze: 1, create: 2 });
-
-      if (transformOther) {
-        await runTransformHook(
-          warmPlugin,
+      try {
+        // @ts-expect-error Focused harness supplies only the resolved fields used.
+        await seedPlugin.configResolved?.({ command: "serve", root });
+        const seeded = await runTransformHook(
+          seedPlugin,
           context as never,
           source,
-          otherComponentFile,
+          componentFile,
         );
-        expect(counters).toEqual({ analyze: 2, create: 2 });
-      }
-      writeFileSync(extendedConfigFile, '{"compilerOptions":{"strict":true}}');
-      expect
-        .soft(await update(extendedConfigFile, 2))
-        .toEqual(
-          transformOther
-            ? [componentModule, otherComponentModule]
-            : [componentModule],
-        );
-      expect(counters).toEqual({
-        analyze: transformOther ? 2 : 1,
-        create: 2,
-      });
-      const refreshed = await transform();
-      expect.soft(refreshed).not.toEqual(seeded);
-      expect
-        .soft(refreshed)
-        .toEqual({ code: expect.stringContaining("true"), map: null });
-      expect
-        .soft(counters)
-        .toEqual({ analyze: transformOther ? 3 : 2, create: 2 });
-      expect(context.warn).not.toHaveBeenCalled();
-    } finally {
-      for (const plugin of [seedPlugin, warmPlugin]) {
-        if (typeof plugin.closeBundle === "function") {
-          await plugin.closeBundle.call({} as never);
+        expect(seeded).toEqual({
+          code: expect.stringContaining("false"),
+          map: null,
+        });
+        if (typeof seedPlugin.closeBundle === "function") {
+          await seedPlugin.closeBundle.call({} as never);
         }
+        // @ts-expect-error Focused harness supplies only the resolved fields used.
+        await warmPlugin.configResolved?.({ command: "serve", root });
+        expect(await transform()).toEqual(seeded);
+        expect(counters).toEqual({ analyze: 1, create: 2 });
+        for (const file of [componentFile, configFile, extendedConfigFile]) {
+          expect(context.addWatchFile).toHaveBeenCalledWith(
+            normalizePath(file),
+          );
+        }
+
+        writeFileSync(unrelatedFile, '{"changed":true}');
+        expect(await update(unrelatedFile, 1)).toBeUndefined();
+        expect(await transform()).toEqual(seeded);
+        expect(counters).toEqual({ analyze: 1, create: 2 });
+
+        if (transformOther) {
+          await runTransformHook(
+            warmPlugin,
+            context as never,
+            source,
+            otherComponentFile,
+          );
+          expect(counters).toEqual({ analyze: 2, create: 2 });
+        }
+        writeFileSync(
+          extendedConfigFile,
+          '{"compilerOptions":{"strict":true}}',
+        );
+        expect
+          .soft(await update(extendedConfigFile, 2))
+          .toEqual(
+            transformOther
+              ? [componentModule, otherComponentModule]
+              : [componentModule],
+          );
+        expect(counters).toEqual({
+          analyze: transformOther ? 2 : 1,
+          create: 2,
+        });
+        const refreshed = await transform();
+        expect.soft(refreshed).not.toEqual(seeded);
+        expect
+          .soft(refreshed)
+          .toEqual({ code: expect.stringContaining("true"), map: null });
+        expect
+          .soft(counters)
+          .toEqual({ analyze: transformOther ? 3 : 2, create: 2 });
+        expect(context.warn).not.toHaveBeenCalled();
+      } finally {
+        for (const plugin of [seedPlugin, warmPlugin]) {
+          if (typeof plugin.closeBundle === "function") {
+            await plugin.closeBundle.call({} as never);
+          }
+        }
+        rmSync(directory, { force: true, recursive: true });
       }
-      rmSync(directory, { force: true, recursive: true });
-    }
-  });
+    },
+  );
 
   it("refreshes warm config identity when the legacy backend replaces its project", async () => {
     const directory = mkdtempSync(
@@ -2637,109 +2647,110 @@ export const Component = (_props: Props & Missing) => null;`;
       source:
         'import type { Missing } from "./missing.js"; export const Component = (_props: Missing) => null;',
     },
-  ])("broadly recovers a configured non-docgen creation without an exact reverse edge: $label", async ({
-    source,
-  }) => {
-    const root = mkdtempSync(path.join(tmpdir(), "vite-rdt-broad-create-"));
-    const componentFile = path.join(root, "Component.tsx");
-    const dependencyFile = path.join(root, "missing.ts");
-    writeFileSync(componentFile, source);
-    writeFileSync(dependencyFile, "export interface Missing { value: true }");
-    const initialState: BackendProjectState = {
-      configFiles: [path.join(root, "tsconfig.json")],
-      docgenFiles: [componentFile],
-      generation: 1,
-      trackedFiles: [componentFile],
-    };
-    const refreshedState: BackendProjectState = {
-      ...initialState,
-      generation: 2,
-      trackedFiles: [componentFile, dependencyFile].sort(),
-    };
-    const backend: DocgenBackend = {
-      async analyze({ revision }) {
-        return {
-          components: [],
-          dependencies: [componentFile],
-          project: initialState,
-          revision,
-          status: "ok",
-        };
-      },
-      async dispose() {},
-      async initialize() {
-        return initialState;
-      },
-      recordCacheHit() {},
-      async reset({ revision }) {
-        return { revision, status: "reset" };
-      },
-      async update({ change }) {
-        return {
-          project: refreshedState,
-          revision: change.revision,
-          status: "ready",
-        };
-      },
-    };
-    const plugin = createPlugin(
-      {},
-      {
-        async create() {
-          return backend;
-        },
-        describe() {
+  ])(
+    "broadly recovers a configured non-docgen creation without an exact reverse edge: $label",
+    async ({ source }) => {
+      const root = mkdtempSync(path.join(tmpdir(), "vite-rdt-broad-create-"));
+      const componentFile = path.join(root, "Component.tsx");
+      const dependencyFile = path.join(root, "missing.ts");
+      writeFileSync(componentFile, source);
+      writeFileSync(dependencyFile, "export interface Missing { value: true }");
+      const initialState: BackendProjectState = {
+        configFiles: [path.join(root, "tsconfig.json")],
+        docgenFiles: [componentFile],
+        generation: 1,
+        trackedFiles: [componentFile],
+      };
+      const refreshedState: BackendProjectState = {
+        ...initialState,
+        generation: 2,
+        trackedFiles: [componentFile, dependencyFile].sort(),
+      };
+      const backend: DocgenBackend = {
+        async analyze({ revision }) {
           return {
-            cacheFingerprint: "broad-create/schema-1",
-            id: "broad-create",
+            components: [],
+            dependencies: [componentFile],
+            project: initialState,
+            revision,
+            status: "ok",
           };
         },
-      },
-    );
-    const componentModule = { id: componentFile, url: componentFile };
-
-    try {
-      // @ts-expect-error Focused harness supplies only the resolved fields used.
-      await plugin.configResolved?.({ command: "serve", root });
-      await runTransformHook(
-        plugin,
-        { warn: vi.fn() } as never,
-        source,
-        componentFile,
+        async dispose() {},
+        async initialize() {
+          return initialState;
+        },
+        recordCacheHit() {},
+        async reset({ revision }) {
+          return { revision, status: "reset" };
+        },
+        async update({ change }) {
+          return {
+            project: refreshedState,
+            revision: change.revision,
+            status: "ready",
+          };
+        },
+      };
+      const plugin = createPlugin(
+        {},
+        {
+          async create() {
+            return backend;
+          },
+          describe() {
+            return {
+              cacheFingerprint: "broad-create/schema-1",
+              id: "broad-create",
+            };
+          },
+        },
       );
-      if (typeof plugin.hotUpdate !== "function") {
-        throw new Error("Expected the Vite 6+ hotUpdate hook");
-      }
-      await expect(
-        plugin.hotUpdate.call(
-          {
-            environment: {
-              moduleGraph: {
-                getModulesByFile: (fileName: string) =>
-                  fileName === componentFile
-                    ? new Set([componentModule])
-                    : undefined,
+      const componentModule = { id: componentFile, url: componentFile };
+
+      try {
+        // @ts-expect-error Focused harness supplies only the resolved fields used.
+        await plugin.configResolved?.({ command: "serve", root });
+        await runTransformHook(
+          plugin,
+          { warn: vi.fn() } as never,
+          source,
+          componentFile,
+        );
+        if (typeof plugin.hotUpdate !== "function") {
+          throw new Error("Expected the Vite 6+ hotUpdate hook");
+        }
+        await expect(
+          plugin.hotUpdate.call(
+            {
+              environment: {
+                moduleGraph: {
+                  getModulesByFile: (fileName: string) =>
+                    fileName === componentFile
+                      ? new Set([componentModule])
+                      : undefined,
+                },
               },
-            },
-            warn: vi.fn(),
-          } as never,
-          {
-            file: dependencyFile,
-            modules: [],
-            read: () => readFileSync(dependencyFile, "utf-8"),
-            server: {},
-            timestamp: 1,
-            type: "create",
-          } as never,
-        ),
-      ).resolves.toEqual([componentModule]);
-    } finally {
-      if (typeof plugin.closeBundle === "function") {
-        await plugin.closeBundle.call({} as never);
+              warn: vi.fn(),
+            } as never,
+            {
+              file: dependencyFile,
+              modules: [],
+              read: () => readFileSync(dependencyFile, "utf-8"),
+              server: {},
+              timestamp: 1,
+              type: "create",
+            } as never,
+          ),
+        ).resolves.toEqual([componentModule]);
+      } finally {
+        if (typeof plugin.closeBundle === "function") {
+          await plugin.closeBundle.call({} as never);
+        }
+        rmSync(root, { force: true, recursive: true });
       }
-      rmSync(root, { force: true, recursive: true });
-    }
-  });
+    },
+  );
 
   it("removes legacy add/unlink listeners and drains their tasks before concurrent teardown resolves", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "vite-rdt-legacy-listener-"));

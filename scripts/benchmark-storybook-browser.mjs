@@ -21,11 +21,11 @@ import { parseArgs } from "node:util";
 import { chromium } from "playwright";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const playground = path.join(root, "playground");
-const requireFromPlayground = createRequire(
-  path.join(playground, "package.json"),
+const fixtureWorkspace = path.join(root, "benchmarks/storybook10");
+const requireFromFixture = createRequire(
+  path.join(fixtureWorkspace, "package.json"),
 );
-const packagePath = requireFromPlayground.resolve("storybook/package.json");
+const packagePath = requireFromFixture.resolve("storybook/package.json");
 const storybook = JSON.parse(await readFile(packagePath, "utf8"));
 const cli = path.resolve(
   path.dirname(packagePath),
@@ -42,7 +42,7 @@ const docsPath = (name) => `/?path=/docs/docgen-benchmark-${name}--docs`;
 const requireFromRoot = createRequire(import.meta.url);
 const startProcess = (args) => {
   const child = spawn(process.execPath, [cli, ...args], {
-    cwd: playground,
+    cwd: fixtureWorkspace,
     env: {
       ...process.env,
       STORYBOOK_DISABLE_TELEMETRY: "1",
@@ -511,7 +511,9 @@ async function main() {
         ...lanes.slice(round % lanes.length),
         ...lanes.slice(0, round % lanes.length),
       ]) {
-        const dir = await mkdtemp(path.join(playground, ".docgen-browser-"));
+        const dir = await mkdtemp(
+          path.join(fixtureWorkspace, ".docgen-browser-"),
+        );
         console.log(
           `Storybook browser: ${lane.label} round ${round + 1}/${rounds}`,
         );

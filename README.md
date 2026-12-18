@@ -313,6 +313,10 @@ yarn benchmark:storybook --compare-plugin-entry ../candidate/packages/vite-plugi
   --modes on-demand --iterations 5 --output .yarn/storybook-browser.json
 ```
 
+The benchmark uses its own pinned Storybook 10 and React 18 workspace so
+results stay comparable when the playground upgrades. The playground uses
+Storybook 11’s default server docgen and does not load this Vite plugin.
+
 The GitHub **Storybook browser benchmark** workflow runs for relevant PRs
 and pushes to `main`, and can be dispatched manually. It retains raw samples
 by commit for 90 days and reports p50/p95 in the run summary. CI also runs

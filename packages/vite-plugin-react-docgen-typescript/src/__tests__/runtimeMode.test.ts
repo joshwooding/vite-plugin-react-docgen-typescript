@@ -205,13 +205,16 @@ describe("runtime-mode deprecation warnings", () => {
     [{ docgenMode: "project-service" }, []],
     [{ docgenMode: "native" }, []],
     [{ docgenMode: "legacy" }, []],
-  ] as const)("warns once per present deprecated field for %j", async (options, expected) => {
-    const warn = vi.fn();
-    const plugin = createPlugin(options, warningFactory);
-    await runConfigResolved(plugin, warn);
-    await runConfigResolved(plugin, warn);
-    expect(warn.mock.calls.map(([message]) => message)).toEqual(expected);
-  });
+  ] as const)(
+    "warns once per present deprecated field for %j",
+    async (options, expected) => {
+      const warn = vi.fn();
+      const plugin = createPlugin(options, warningFactory);
+      await runConfigResolved(plugin, warn);
+      await runConfigResolved(plugin, warn);
+      expect(warn.mock.calls.map(([message]) => message)).toEqual(expected);
+    },
+  );
 });
 
 describe("parser option isolation", () => {
