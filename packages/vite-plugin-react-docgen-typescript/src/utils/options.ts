@@ -5,6 +5,13 @@ import type { GeneratorOptions } from "./generate";
 
 interface LoaderOptions {
   /**
+   * Generate metadata only for explicit `?react-docgen` imports, instead of
+   * adding metadata to runtime modules. Intended for consumers that request
+   * metadata separately. The existing inline mode remains the default.
+   */
+  docgenActivation?: "inline" | "on-demand";
+
+  /**
    * Automatically set the component's display name. If you want to set display
    * names yourself or are using another plugin to do this, you should disable
    * this option.

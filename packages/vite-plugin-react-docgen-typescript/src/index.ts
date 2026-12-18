@@ -1,6 +1,7 @@
 import type { Plugin } from "vite";
 import { createLegacyBackendFactory } from "./docgen/legacyBackend";
 import { createNativeBackendFactory } from "./docgen/nativeBackend";
+import type { DocgenComponent } from "./docgen/types";
 import { createPlugin } from "./plugin";
 import {
   type Options,
@@ -10,6 +11,11 @@ import {
   type PublicOptions,
   resolveDocgenRuntimeMode,
 } from "./utils/options";
+
+export type DocgenQueryResult = readonly Omit<
+  DocgenComponent,
+  "targetExpression"
+>[];
 
 export type { DocgenMode } from "./utils/options";
 

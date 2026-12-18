@@ -120,6 +120,20 @@ function serializeComponentDoc(
   });
 }
 
+export function generateDocgenQueryModule(options: GeneratorOptions): {
+  code: string;
+  map: null;
+} {
+  const docs = options.componentDocs.map((component) =>
+    serializeComponentDoc(component, { ...options, typePropName: "type" }),
+  );
+  // JSON.parse preserves special own property names such as "__proto__".
+  return {
+    code: `export default JSON.parse(${JSON.stringify(`[${docs.join(",")}]`)});`,
+    map: null,
+  };
+}
+
 function indentBlock(block: string): string {
   return block
     .split("\n")

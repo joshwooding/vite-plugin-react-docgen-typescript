@@ -325,3 +325,44 @@ a manual refresh, while still saving the timing report. In-place updates and
 automatic preview reloads are reported separately. Timing variation does not
 fail CI. It covers the Vite bridge used here,
 not Storybook 11's default server docgen.
+
+### Opt-in: request metadata separately
+
+Use `docgenActivation: "on-demand"` for Vite consumers that load metadata
+explicitly rather than reading `Component.__docgenInfo`:
+
+```ts
+// vite.config.ts
+reactDocgenTypescript({
+  docgenActivation: "on-demand",
+  tsconfigPath: "./tsconfig.json",
+});
+```
+
+```ts
+// Load props only when the documentation panel is opened.
+const { default: components } = await import("./Button.tsx?react-docgen");
+```
+
+The query exports an array of component descriptions and props for that module.
+Regular imports are unchanged, and projects that never request a metadata
+module do not initialize the docgen compiler. Dynamic imports defer extraction
+in the dev server. Production builds resolve any imports reachable from the
+entry points as part of the build, even when those imports are dynamic. No
+precompute step or disk cache is needed.
+
+The existing file-selection and TypeScript project boundaries apply. For a
+referenced workspace package, include the package’s files and configure the
+TypeScript project that references it. Use the existing inline mode for
+consumers that depend on `__docgenInfo`; this option is not a drop-in
+replacement for Storybook 11’s server docgen provider.
+
+For TypeScript, put this in a project declaration file (for example
+`vite-env.d.ts`), without top-level imports or exports:
+
+```ts
+declare module "*?react-docgen" {
+  const docs: import("@joshwooding/vite-plugin-react-docgen-typescript").DocgenQueryResult;
+  export default docs;
+}
+```
