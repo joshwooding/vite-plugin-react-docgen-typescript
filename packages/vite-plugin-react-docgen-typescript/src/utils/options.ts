@@ -265,9 +265,7 @@ export interface PublicDynamicModeOptions extends PublicOptionsBase {
 }
 
 export type PublicOptions =
-  | PublicLegacyOptions
-  | PublicNativeOptions
-  | PublicDynamicModeOptions;
+  PublicLegacyOptions | PublicNativeOptions | PublicDynamicModeOptions;
 
 export type RuntimeMode = "default" | "native" | "projectService" | "watch";
 

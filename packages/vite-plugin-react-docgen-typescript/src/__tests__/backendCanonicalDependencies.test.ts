@@ -133,166 +133,168 @@ const expectValidation = async (
   expect(result.dependencies).toEqual([...new Set(result.dependencies)].sort());
 };
 
-describe.each([
-  "legacy",
-  "project-service",
-] as const)("canonical backend dependencies in %s", (docgenMode) => {
-  it("preserves physical dependency identities through edits, deletion, recreation and config reset", async () => {
-    const fixture = createFixture();
-    const options: Options = { docgenMode };
-    const backend = await createBackend(fixture, options);
-    const snapshots: { dependencies: readonly string[]; expected: string[] }[] =
-      [];
-    let unrelatedComponents: unknown;
-    const check = async (
-      revision: number,
-      variant: "first" | "second",
-      description?: string,
-    ) => {
-      const result = await backend.analyze(fixture.request(revision));
-      expect(result.status).toBe("ok");
-      if (result.status !== "ok") throw new Error(result.error.message);
-      const expected = expectedDependencies(fixture, variant, !description);
-      await expectValidation(backend, fixture, result, expected);
-      expect(result.components).toHaveLength(1);
-      if (description) {
-        expect(result.components[0].props.tone.description).toBe(description);
-        expect(result.components[0].props.ambient.type.name).toBe(
-          `"${variant}"`,
-        );
-      } else {
-        expect(result.components[0].props).not.toHaveProperty("tone");
-        expect(result.unresolvedDependencies).toContain(
-          fixture.physical(`${variant}/Shared.ts`),
-        );
-      }
-      const fresh = await createBackend(fixture, options);
-      try {
-        const freshResult = await fresh.analyze(fixture.request(revision));
-        expect(freshResult.status).toBe("ok");
-        if (freshResult.status !== "ok")
-          throw new Error(freshResult.error.message);
-        expect(result.components).toEqual(freshResult.components);
-        expect(result.dependencies).toEqual(freshResult.dependencies);
-        expect(result.unresolvedDependencies).toEqual(
-          freshResult.unresolvedDependencies,
-        );
-      } finally {
-        await fresh.dispose();
-      }
-      snapshots.push({ dependencies: result.dependencies, expected });
-      for (const snapshot of snapshots)
-        expect(snapshot.dependencies).toEqual(snapshot.expected);
-      const unrelated = await backend.analyze(
-        fixture.request(revision, "Unrelated.tsx"),
-      );
-      expect(unrelated.status).toBe("ok");
-      if (unrelated.status !== "ok") throw new Error(unrelated.error.message);
-      expect(unrelated.dependencies).toEqual(
-        expectedDependencies(fixture, variant, false, true),
-      );
-      unrelatedComponents ??= unrelated.components;
-      expect(unrelated.components).toEqual(unrelatedComponents);
-      return result;
-    };
-    const update = async (
-      revision: number,
-      kind: "change" | "create" | "delete",
-      source?: string,
-    ) => {
-      const file = path.join(fixture.alias, "first/Shared.ts");
-      if (kind === "delete") rmSync(file);
-      else writeFileSync(file, source ?? "");
-      const result = await backend.update({
-        affectedComponentFiles: [fixture.request(revision).fileName],
-        change:
-          kind === "delete"
-            ? { fileName: file, kind, revision }
-            : { fileName: file, kind, revision, source: source ?? "" },
-      });
-      expect(result.status).toBe("ready");
-      expect(
-        await backend.prepareCacheValidation?.(fixture.request(revision - 1)),
-      ).toBeUndefined();
-    };
-    try {
-      await check(0, "first", "Initial tone.");
-      await update(1, "change", sharedSource("Edited tone."));
-      await check(1, "first", "Edited tone.");
-      await update(2, "delete");
-      await check(2, "first");
-      await update(3, "create", sharedSource("Recreated tone."));
-      await check(3, "first", "Recreated tone.");
-      const source = fixture.writeConfig("second");
-      expect(
-        await backend.update({
-          affectedComponentFiles: [fixture.request(4).fileName],
-          change: {
-            fileName: path.join(fixture.alias, "tsconfig.json"),
-            kind: "change",
-            revision: 4,
-            source,
-          },
-        }),
-      ).toEqual({ revision: 4, status: "project-reset" });
-      await check(4, "second", "Second project tone.");
-    } finally {
-      await backend.dispose();
-      rmSync(fixture.temporaryRoot, { force: true, recursive: true });
-    }
-  }, 60_000);
-
-  it("returns the same canonical dependencies from parser errors, recovery and validation", async () => {
-    const fixture = createFixture();
-    let fail = true;
-    const backend = await createBackend(fixture, {
-      docgenMode,
-      componentNameResolver: () => {
-        if (fail) throw new Error("controlled canonical dependency failure");
-        return undefined;
-      },
-    });
-    try {
-      for (const [revision, variant] of [
-        [0, "first"],
-        [1, "second"],
-      ] as const) {
-        if (revision > 0) {
-          fixture.writeConfig(variant);
-          expect(await backend.reset({ revision })).toEqual({
-            revision,
-            status: "reset",
-          });
+describe.each(["legacy", "project-service"] as const)(
+  "canonical backend dependencies in %s",
+  (docgenMode) => {
+    it("preserves physical dependency identities through edits, deletion, recreation and config reset", async () => {
+      const fixture = createFixture();
+      const options: Options = { docgenMode };
+      const backend = await createBackend(fixture, options);
+      const snapshots: {
+        dependencies: readonly string[];
+        expected: string[];
+      }[] = [];
+      let unrelatedComponents: unknown;
+      const check = async (
+        revision: number,
+        variant: "first" | "second",
+        description?: string,
+      ) => {
+        const result = await backend.analyze(fixture.request(revision));
+        expect(result.status).toBe("ok");
+        if (result.status !== "ok") throw new Error(result.error.message);
+        const expected = expectedDependencies(fixture, variant, !description);
+        await expectValidation(backend, fixture, result, expected);
+        expect(result.components).toHaveLength(1);
+        if (description) {
+          expect(result.components[0].props.tone.description).toBe(description);
+          expect(result.components[0].props.ambient.type.name).toBe(
+            `"${variant}"`,
+          );
+        } else {
+          expect(result.components[0].props).not.toHaveProperty("tone");
+          expect(result.unresolvedDependencies).toContain(
+            fixture.physical(`${variant}/Shared.ts`),
+          );
         }
-        fail = true;
-        const failed = await backend.analyze(fixture.request(revision));
-        expect(failed.status).toBe("error");
-        if (failed.status !== "error")
-          throw new Error("Expected controlled parser failure");
-        expect(failed.error.message).toBe(
-          "controlled canonical dependency failure",
+        const fresh = await createBackend(fixture, options);
+        try {
+          const freshResult = await fresh.analyze(fixture.request(revision));
+          expect(freshResult.status).toBe("ok");
+          if (freshResult.status !== "ok")
+            throw new Error(freshResult.error.message);
+          expect(result.components).toEqual(freshResult.components);
+          expect(result.dependencies).toEqual(freshResult.dependencies);
+          expect(result.unresolvedDependencies).toEqual(
+            freshResult.unresolvedDependencies,
+          );
+        } finally {
+          await fresh.dispose();
+        }
+        snapshots.push({ dependencies: result.dependencies, expected });
+        for (const snapshot of snapshots)
+          expect(snapshot.dependencies).toEqual(snapshot.expected);
+        const unrelated = await backend.analyze(
+          fixture.request(revision, "Unrelated.tsx"),
         );
-        await expectValidation(
-          backend,
-          fixture,
-          failed,
-          expectedDependencies(fixture, variant),
+        expect(unrelated.status).toBe("ok");
+        if (unrelated.status !== "ok") throw new Error(unrelated.error.message);
+        expect(unrelated.dependencies).toEqual(
+          expectedDependencies(fixture, variant, false, true),
         );
-        fail = false;
-        const recovered = await backend.analyze(fixture.request(revision));
-        expect(recovered.status).toBe("ok");
-        await expectValidation(
-          backend,
-          fixture,
-          recovered,
-          expectedDependencies(fixture, variant),
-        );
-        expect(failed.dependencies).toEqual(recovered.dependencies);
-        expect(failed.dependencies).not.toBe(recovered.dependencies);
+        unrelatedComponents ??= unrelated.components;
+        expect(unrelated.components).toEqual(unrelatedComponents);
+        return result;
+      };
+      const update = async (
+        revision: number,
+        kind: "change" | "create" | "delete",
+        source?: string,
+      ) => {
+        const file = path.join(fixture.alias, "first/Shared.ts");
+        if (kind === "delete") rmSync(file);
+        else writeFileSync(file, source ?? "");
+        const result = await backend.update({
+          affectedComponentFiles: [fixture.request(revision).fileName],
+          change:
+            kind === "delete"
+              ? { fileName: file, kind, revision }
+              : { fileName: file, kind, revision, source: source ?? "" },
+        });
+        expect(result.status).toBe("ready");
+        expect(
+          await backend.prepareCacheValidation?.(fixture.request(revision - 1)),
+        ).toBeUndefined();
+      };
+      try {
+        await check(0, "first", "Initial tone.");
+        await update(1, "change", sharedSource("Edited tone."));
+        await check(1, "first", "Edited tone.");
+        await update(2, "delete");
+        await check(2, "first");
+        await update(3, "create", sharedSource("Recreated tone."));
+        await check(3, "first", "Recreated tone.");
+        const source = fixture.writeConfig("second");
+        expect(
+          await backend.update({
+            affectedComponentFiles: [fixture.request(4).fileName],
+            change: {
+              fileName: path.join(fixture.alias, "tsconfig.json"),
+              kind: "change",
+              revision: 4,
+              source,
+            },
+          }),
+        ).toEqual({ revision: 4, status: "project-reset" });
+        await check(4, "second", "Second project tone.");
+      } finally {
+        await backend.dispose();
+        rmSync(fixture.temporaryRoot, { force: true, recursive: true });
       }
-    } finally {
-      await backend.dispose();
-      rmSync(fixture.temporaryRoot, { force: true, recursive: true });
-    }
-  }, 30_000);
-});
+    }, 60_000);
+
+    it("returns the same canonical dependencies from parser errors, recovery and validation", async () => {
+      const fixture = createFixture();
+      let fail = true;
+      const backend = await createBackend(fixture, {
+        docgenMode,
+        componentNameResolver: () => {
+          if (fail) throw new Error("controlled canonical dependency failure");
+          return undefined;
+        },
+      });
+      try {
+        for (const [revision, variant] of [
+          [0, "first"],
+          [1, "second"],
+        ] as const) {
+          if (revision > 0) {
+            fixture.writeConfig(variant);
+            expect(await backend.reset({ revision })).toEqual({
+              revision,
+              status: "reset",
+            });
+          }
+          fail = true;
+          const failed = await backend.analyze(fixture.request(revision));
+          expect(failed.status).toBe("error");
+          if (failed.status !== "error")
+            throw new Error("Expected controlled parser failure");
+          expect(failed.error.message).toBe(
+            "controlled canonical dependency failure",
+          );
+          await expectValidation(
+            backend,
+            fixture,
+            failed,
+            expectedDependencies(fixture, variant),
+          );
+          fail = false;
+          const recovered = await backend.analyze(fixture.request(revision));
+          expect(recovered.status).toBe("ok");
+          await expectValidation(
+            backend,
+            fixture,
+            recovered,
+            expectedDependencies(fixture, variant),
+          );
+          expect(failed.dependencies).toEqual(recovered.dependencies);
+          expect(failed.dependencies).not.toBe(recovered.dependencies);
+        }
+      } finally {
+        await backend.dispose();
+        rmSync(fixture.temporaryRoot, { force: true, recursive: true });
+      }
+    }, 30_000);
+  },
+);

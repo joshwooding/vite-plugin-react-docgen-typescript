@@ -9,17 +9,20 @@
     "url": "https://github.com/joshwooding/vite-plugin-react-docgen-typescript.git"
   },
   "dependencies": {
-    "@storybook/addon-links": "^10.2.19",
-    "@storybook/addon-onboarding": "^10.2.19",
-    "@storybook/blocks": "^8.6.14",
-    "@storybook/react": "^10.2.19",
-    "@storybook/react-vite": "^10.2.19",
-    "@storybook/test": "^8.6.15",
-    "react-dom": "18.2.0",
-    "storybook": "^10.2.19"
+    "@storybook/addon-links": "^11.0.7",
+    "@storybook/addon-onboarding": "^11.0.7",
+    "@storybook/react": "^11.0.7",
+    "@storybook/react-vite": "^11.0.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "storybook": "^11.0.7"
   },
   "private": true,
   "devDependencies": {
-    "@storybook/addon-docs": "^10.2.19"
+    "@storybook/addon-docs": "^11.0.7",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "6.0.X",
+    "vite": "^8.4.4"
   }
 }

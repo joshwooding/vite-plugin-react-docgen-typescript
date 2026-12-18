@@ -27,8 +27,11 @@
     "typecheck": "tsc6 --noEmit"
   },
   "dependencies": {
-    "react-docgen-typescript": "^2.2.2",
-    "tinyglobby": "^0.2.16"
+    "react-docgen-typescript": "^2.4.0",
+    "tinyglobby": "^0.2.17"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43"
   },
   "peerDependencies": {
     "typescript": ">=4.3.0 <7 || >=7.1.0-0 <8",

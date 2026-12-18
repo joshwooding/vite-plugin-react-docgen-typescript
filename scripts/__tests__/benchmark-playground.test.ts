@@ -43,69 +43,73 @@ beforeEach(() => {
 });
 
 describe("cache lifecycle and accounting", () => {
-  it.each([
-    "off",
-    "populate",
-    "restart",
-  ])("keeps %s instance counts, paths, and teardown order explicit", async (cache) => {
-    const events: string[] = [];
-    const configs: any[] = [];
-    const factory = (config: any) => {
-      const instance = configs.length;
-      configs.push(config);
-      events.push(`create ${instance}`);
-      if (instance === 0)
-        expect(existsSync(workspace.cacheDirectory)).toBe(false);
-      return fakePlugin({
-        closeBundle: async () => {
-          await Promise.resolve();
-          if (config.fileSystemCache) {
-            mkdirSync(config.fileSystemCache.directory, { recursive: true });
-            writeFileSync(
-              path.join(config.fileSystemCache.directory, "entry.json"),
-              "{}",
-            );
-          }
-          events.push(`close ${instance}`);
-        },
+  it.each(["off", "populate", "restart"])(
+    "keeps %s instance counts, paths, and teardown order explicit",
+    async (cache) => {
+      const events: string[] = [];
+      const configs: any[] = [];
+      const factory = (config: any) => {
+        const instance = configs.length;
+        configs.push(config);
+        events.push(`create ${instance}`);
+        if (instance === 0)
+          expect(existsSync(workspace.cacheDirectory)).toBe(false);
+        return fakePlugin({
+          closeBundle: async () => {
+            await Promise.resolve();
+            if (config.fileSystemCache) {
+              mkdirSync(config.fileSystemCache.directory, { recursive: true });
+              writeFileSync(
+                path.join(config.fileSystemCache.directory, "entry.json"),
+                "{}",
+              );
+            }
+            events.push(`close ${instance}`);
+          },
+        });
+      };
+      const seed = vi.fn(async (sameWorkspace, mode) => {
+        expect(sameWorkspace).toBe(workspace);
+        await warmMode(factory, mode, sameWorkspace, "populate");
+        return { processId: 1234 };
       });
-    };
-    const seed = vi.fn(async (sameWorkspace, mode) => {
-      expect(sameWorkspace).toBe(workspace);
-      await warmMode(factory, mode, sameWorkspace, "populate");
-      return { processId: 1234 };
-    });
-    mkdirSync(workspace.cacheDirectory);
-    writeFileSync(path.join(workspace.cacheDirectory, "old.json"), "{}");
-    const lifecycle = await prepareIteration(workspace, "default", cache, seed);
-    const result = await measureModeIteration(factory, "default", workspace, {
-      cache,
-      processFirstMeasuredInstance: false,
-    });
-    expect(configs).toHaveLength(cache === "restart" ? 2 : 1);
-    expect(events).toEqual(
-      cache === "restart"
-        ? ["create 0", "close 0", "create 1", "close 1"]
-        : ["create 0", "close 0"],
-    );
-    expect(seed).toHaveBeenCalledTimes(cache === "restart" ? 1 : 0);
-    expect(lifecycle.initialEntryCount).toBe(cache === "restart" ? 1 : 0);
-    expect(result).toMatchObject({
-      cache,
-      mode: "default",
-      processFirstMeasuredInstance: false,
-    });
-    expect(configs[0].fileSystemCache).toEqual(
-      cache === "off" ? false : { directory: workspace.cacheDirectory },
-    );
-    if (cache === "restart") {
-      const { __benchmark, ...measuredConfig } = configs[1];
-      expect(configs[0]).toEqual(measuredConfig);
-      expect(__benchmark).toMatchObject({ bypassMemoryCache: false });
-    }
-    await prepareIteration(workspace, "default", "off", seed);
-    expect(existsSync(workspace.cacheDirectory)).toBe(false);
-  });
+      mkdirSync(workspace.cacheDirectory);
+      writeFileSync(path.join(workspace.cacheDirectory, "old.json"), "{}");
+      const lifecycle = await prepareIteration(
+        workspace,
+        "default",
+        cache,
+        seed,
+      );
+      const result = await measureModeIteration(factory, "default", workspace, {
+        cache,
+        processFirstMeasuredInstance: false,
+      });
+      expect(configs).toHaveLength(cache === "restart" ? 2 : 1);
+      expect(events).toEqual(
+        cache === "restart"
+          ? ["create 0", "close 0", "create 1", "close 1"]
+          : ["create 0", "close 0"],
+      );
+      expect(seed).toHaveBeenCalledTimes(cache === "restart" ? 1 : 0);
+      expect(lifecycle.initialEntryCount).toBe(cache === "restart" ? 1 : 0);
+      expect(result).toMatchObject({
+        cache,
+        mode: "default",
+        processFirstMeasuredInstance: false,
+      });
+      expect(configs[0].fileSystemCache).toEqual(
+        cache === "off" ? false : { directory: workspace.cacheDirectory },
+      );
+      if (cache === "restart") {
+        const { __benchmark, ...measuredConfig } = configs[1];
+        expect(configs[0]).toEqual(measuredConfig);
+        expect(__benchmark).toMatchObject({ bypassMemoryCache: false });
+      }
+      await prepareIteration(workspace, "default", "off", seed);
+      expect(existsSync(workspace.cacheDirectory)).toBe(false);
+    },
+  );
 
   it("rejects a seed that did not persist any entries", async () => {
     await expect(
@@ -227,24 +231,32 @@ describe("cache lifecycle and accounting", () => {
     ).toThrow("parser options");
   });
 
-  it.each([
-    "off",
-    "populate",
-  ])("completes React validation outside the %s measured instance", async (cache) => {
-    workspace.scenario = "react-typing";
-    const seed = vi.fn(async (_workspace, _mode, action) => {
-      expect(action).toBe("validate");
-      await Promise.resolve();
-      return { processId: 5678, fixtureValidation: { compilerDiagnostics: 0 } };
-    });
-    const lifecycle = await prepareIteration(workspace, "default", cache, seed);
-    expect(lifecycle).toMatchObject({
-      initialEntryCount: 0,
-      seedProcessId: null,
-      validation: { processId: 5678 },
-    });
-    expect(existsSync(workspace.cacheDirectory)).toBe(false);
-  });
+  it.each(["off", "populate"])(
+    "completes React validation outside the %s measured instance",
+    async (cache) => {
+      workspace.scenario = "react-typing";
+      const seed = vi.fn(async (_workspace, _mode, action) => {
+        expect(action).toBe("validate");
+        await Promise.resolve();
+        return {
+          processId: 5678,
+          fixtureValidation: { compilerDiagnostics: 0 },
+        };
+      });
+      const lifecycle = await prepareIteration(
+        workspace,
+        "default",
+        cache,
+        seed,
+      );
+      expect(lifecycle).toMatchObject({
+        initialEntryCount: 0,
+        seedProcessId: null,
+        validation: { processId: 5678 },
+      });
+      expect(existsSync(workspace.cacheDirectory)).toBe(false);
+    },
+  );
 });
 
 describe("React fixture metadata validity", () => {

@@ -92,7 +92,7 @@ const warmCacheRegistration = {
   warmFileSystemCache: true,
 };
 
-describe.sequential("real Vite imported-type HMR contract", () => {
+describe("real Vite imported-type HMR contract", { concurrent: false }, () => {
   it("keeps the fixed legacy matrix and expectation ledger in sync", () => {
     const registrationKeys = registrations.map(({ rowKey }) => rowKey).sort();
 
