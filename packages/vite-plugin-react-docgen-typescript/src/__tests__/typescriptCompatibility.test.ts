@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import typescript, * as typescriptNamespace from "typescript";
 import typescript6 from "typescript6";
-import typescript7 from "typescript7";
 import typescript43 from "typescript43";
+import typescript71 from "typescript71";
 import { describe, expect, it, vi } from "vitest";
 import { createLegacyBackendFactory } from "../docgen/legacyBackend";
 import { resolveFileSelection } from "../utils/fileSelection";
@@ -160,10 +160,10 @@ export const Component = (_props: Props & AmbientProps & AmbientLib.Props): JSX.
   });
 
   it("rejects the real TypeScript 7 module with a controlled diagnostic", () => {
-    expect(() => validateTypescriptModule(typescript7)).toThrowError(
+    expect(() => validateTypescriptModule(typescript71)).toThrowError(
       expect.objectContaining({
         message: expect.stringMatching(
-          /@joshwooding\/vite-plugin-react-docgen-typescript.*TypeScript JavaScript compiler API.*>=4\.3 <7.*TypeScript 7\.0\.2.*missing:.*#typescript-compatibility/i,
+          /@joshwooding\/vite-plugin-react-docgen-typescript.*TypeScript JavaScript compiler API.*>=4\.3 <7.*TypeScript 7\.1\.2.*missing:.*#typescript-compatibility/i,
         ),
       }),
     );
@@ -179,7 +179,7 @@ export const Component = (_props: Props & AmbientProps & AmbientLib.Props): JSX.
   it.each([
     ["null", null],
     ["empty object", {}],
-    ["version-only object", { version: "7.0.2" }],
+    ["version-only object", { version: "7.1.2" }],
   ])("rejects a malformed %s without a property-access error", (_, value) => {
     expect(() => validateTypescriptModule(value)).toThrowError(
       expect.objectContaining({

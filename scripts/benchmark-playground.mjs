@@ -1167,7 +1167,7 @@ async function main() {
     options.modes.includes("native") &&
     !process.env.VITE_RDT_NATIVE_TYPESCRIPT_PACKAGE
   ) {
-    process.env.VITE_RDT_NATIVE_TYPESCRIPT_PACKAGE = "typescript7next";
+    process.env.VITE_RDT_NATIVE_TYPESCRIPT_PACKAGE = "typescript71";
   }
 
   if (!existsSync(distEntry)) {

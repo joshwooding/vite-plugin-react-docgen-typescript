@@ -1428,7 +1428,7 @@ function runChildProcess({
 }) {
   const environment = { ...process.env };
   if (mode === "native" && !environment.VITE_RDT_NATIVE_TYPESCRIPT_PACKAGE) {
-    environment.VITE_RDT_NATIVE_TYPESCRIPT_PACKAGE = "typescript7next";
+    environment.VITE_RDT_NATIVE_TYPESCRIPT_PACKAGE = "typescript71";
   }
   const arguments_ = [
     "--expose-gc",

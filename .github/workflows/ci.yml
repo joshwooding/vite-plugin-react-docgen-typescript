@@ -41,8 +41,8 @@ jobs:
               assert(Array.isArray(row.modes) && row.modes.length > 0, `Row ${index} has no modes`);
               assert(row.modes.every((mode) => knownModes.includes(mode)), `Row ${index} has an unknown mode`);
               assert(new Set(row.modes).size === row.modes.length, `Row ${index} has duplicate modes`);
-              if (row.typescript === "next") {
-                assert(row.modes.length === 1 && row.modes[0] === "native", `TypeScript next row ${index} must verify only native mode`);
+              if (row.modes.includes("native")) {
+                assert(row.modes.length === 1 && row.modes[0] === "native", `Native row ${index} must verify only native mode`);
               } else {
                 assert(stableModes.every((mode) => row.modes.includes(mode)), `Row ${index} is missing a stable mode`);
               }
@@ -51,8 +51,8 @@ jobs:
             const upper = rows.find((row) => row.typescript === "6.0.3" && row.vite === "8.1.5" && row.os === "ubuntu-latest");
             assert(lower && legacyModes.every((mode) => lower.modes.includes(mode)), "Lower boundary must verify every legacy mode and alias");
             assert(upper && legacyModes.every((mode) => upper.modes.includes(mode)), "Upper boundary must verify every legacy mode and alias");
-            const native = rows.find((row) => row.typescript === "next" && row.vite === "8.1.5" && row.os === "ubuntu-latest");
-            assert(native && native.modes.length === 1 && native.modes[0] === "native", "TypeScript next must verify native mode");
+            const native = rows.find((row) => row.typescript === "7.1.2" && row.vite === "8.1.5" && row.os === "ubuntu-latest");
+            assert(native && native.modes.length === 1 && native.modes[0] === "native", "Stable TypeScript 7.1 must verify native mode");
             const windowsRows = rows.filter((row) => row.os === "windows-latest");
             assert(windowsRows.length === 2, "Matrix must contain exactly two Windows rows");
             assert(windowsRows.every((row) => row.modes.includes("experimental-watch")), "Windows rows must verify watcher teardown");

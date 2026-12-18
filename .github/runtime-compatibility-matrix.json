@@ -63,10 +63,10 @@
     {
       "os": "ubuntu-latest",
       "node": "24",
-      "typescript": "next",
+      "typescript": "7.1.2",
       "vite": "8.1.5",
       "modes": ["native"],
-      "purpose": "TypeScript 7.1 native API prerelease"
+      "purpose": "Stable TypeScript 7.1 native API"
     },
     {
       "os": "ubuntu-latest",
