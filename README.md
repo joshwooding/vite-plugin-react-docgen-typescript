@@ -161,7 +161,7 @@ reactDocgenTypescript({
 });
 ```
 
-TypeScript 7.1 prereleases can use the experimental native backend:
+TypeScript 7.1 users can opt into the experimental native backend:
 
 ```ts
 reactDocgenTypescript({
@@ -171,9 +171,9 @@ reactDocgenTypescript({
 
 Native mode uses TypeScript's `typescript/sync` API directly and does
 not load `react-docgen-typescript`. It currently targets function components,
-including `forwardRef` and default exports. Because the upstream API is
-unstable, pin the TypeScript prerelease in CI and expect compatibility changes
-before TypeScript 7.1 is stable.
+including `forwardRef` and default exports. Stable TypeScript 7.1.2 is covered
+by the packed-consumer CI lane. Native mode is still experimental and is not
+the default.
 
 ### File selection
 
@@ -205,7 +205,7 @@ Legacy and ProjectService modes support TypeScript `>=4.3 <7`. TypeScript 7 no
 longer exports the legacy compiler API from the package root, so those modes
 produce an early compatibility error when TypeScript 7 is installed.
 
-Experimental native mode supports current TypeScript 7.1 prereleases through
+Experimental native mode supports stable TypeScript 7.1 through
 `typescript/sync`, with a fallback to `typescript/unstable/sync` for older
 prereleases. TypeScript 7.0 is not supported because it lacks the
 program and temporary-file APIs required by this backend.
@@ -218,7 +218,7 @@ TypeScript 7 under another alias:
 {
   "devDependencies": {
     "typescript": "npm:@typescript/typescript6@6.0.x",
-    "typescript7": "npm:typescript@7.0.2"
+    "typescript7": "npm:typescript@7.1.2"
   }
 }
 ```

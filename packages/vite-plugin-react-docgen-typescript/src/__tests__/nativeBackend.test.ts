@@ -28,8 +28,8 @@ import { backendParityCorpus } from "./support/backendParityCorpus";
 import { runTransformHook } from "./support/pluginHooks";
 
 const nativeLoaders: NativeBackendLoaders = {
-  loadAst: () => import("typescript7next/ast"),
-  loadSync: () => import("typescript7next/sync"),
+  loadAst: () => import("typescript71/ast"),
+  loadSync: () => import("typescript71/sync"),
 };
 
 const temporaryDirectories: string[] = [];
@@ -103,7 +103,7 @@ const normalizeFixtureValue = (value: unknown, root: string): unknown => {
 };
 
 describe("TypeScript 7 native backend", () => {
-  it("loads the installed prerelease through the default native loader", async () => {
+  it("loads stable TypeScript 7.1 through the default native loader", async () => {
     const source =
       "export const Component = (_props: { label: string }) => null;";
     const fixture = createFixture({ "Component.tsx": source });
@@ -111,7 +111,7 @@ describe("TypeScript 7 native backend", () => {
       docgenMode: "native",
       tsconfigPath: fixture.tsconfigPath,
     };
-    vi.stubEnv("VITE_RDT_NATIVE_TYPESCRIPT_PACKAGE", "typescript7next");
+    vi.stubEnv("VITE_RDT_NATIVE_TYPESCRIPT_PACKAGE", "typescript71");
     vi.resetModules();
     try {
       const { createNativeBackendFactory: createFactory } = await import(
@@ -1034,6 +1034,6 @@ export const Component = (_props: Props) => null;
         rootDir: fixture.root,
         selection: resolveFileSelection(fixture.root, config),
       }),
-    ).rejects.toThrowError(/typescript\/sync.*typescript@next/i);
+    ).rejects.toThrowError(/typescript\/sync.*typescript@\^7\.1\.2/i);
   });
 });

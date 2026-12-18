@@ -5,7 +5,7 @@ import type {
   BindingElement,
   Node as NativeNode,
   SourceFile as NativeSourceFile,
-} from "typescript7next/ast";
+} from "typescript71/ast";
 import type {
   API as NativeApi,
   Checker as NativeChecker,
@@ -17,7 +17,7 @@ import type {
   Type as NativeType,
   RawCompilerOptions,
   SyntheticProjectId,
-} from "typescript7next/sync";
+} from "typescript71/sync";
 import { createDependencyVersionFingerprint } from "../utils/cache";
 import { defaultPropFilter } from "../utils/filter";
 import type { Options } from "../utils/options";
@@ -43,8 +43,8 @@ import type {
   DocgenPropType,
 } from "./types";
 
-type NativeSyncModule = typeof import("typescript7next/sync");
-type NativeAstModule = typeof import("typescript7next/ast");
+type NativeSyncModule = typeof import("typescript71/sync");
+type NativeAstModule = typeof import("typescript71/ast");
 
 interface NativeFileChanges {
   changed?: string[];
@@ -263,7 +263,7 @@ const assertNativeCapabilities = (sync: NativeSyncModule) => {
   if (missing.length > 0) {
     throw new Error(
       `TypeScript's native API is missing required capabilities: ${missing.join(", ")}. ` +
-        'Install a current TypeScript 7.1 prerelease and use docgenMode: "native".',
+        'Install TypeScript 7.1 or later and use docgenMode: "native".',
     );
   }
 
@@ -289,7 +289,7 @@ const assertNativeCapabilities = (sync: NativeSyncModule) => {
   if (missingApiMethods.length > 0) {
     throw new Error(
       `TypeScript's native API is too old; missing ${missingApiMethods.join(", ")}. ` +
-        "Install a current TypeScript 7.1 prerelease.",
+        "Install TypeScript 7.1 or later.",
     );
   }
 };
@@ -305,7 +305,7 @@ const loadNativeModules = async (loaders: NativeBackendLoaders) => {
   } catch (cause) {
     const error = new Error(
       "Native docgen mode requires TypeScript 7.1's experimental JavaScript API " +
-        'at "typescript/sync". Install typescript@next or select a non-native docgen mode.',
+        'at "typescript/sync". Install typescript@^7.1.2 or select a non-native docgen mode.',
     );
     error.cause = cause;
     throw error;
