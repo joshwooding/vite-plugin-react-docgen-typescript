@@ -1588,6 +1588,7 @@ if (import.meta.hot) import.meta.hot.accept();
   let resolveHook:
     | ((modules: readonly EnvironmentModuleNode[]) => void)
     | undefined;
+  let resolveUpdate: ((payload: HotPayload) => void) | undefined;
   const observerPlugin: Plugin = {
     name: "vite-rdt-unresolved-boundary-observer",
     enforce: "post",
@@ -1623,6 +1624,23 @@ if (import.meta.hot) import.meta.hot.accept();
       }),
       "unresolved-boundary server creation",
     );
+    const client = server.environments.client;
+    const send = client.hot.send;
+    client.hot.send = function (...args: unknown[]) {
+      const payload = args[0];
+      if (payload && typeof payload === "object" && "type" in payload) {
+        const update = payload as HotPayload;
+        if (
+          update.type === "update" ||
+          update.type === "full-reload" ||
+          update.type === "error"
+        ) {
+          resolveUpdate?.(update);
+          resolveUpdate = undefined;
+        }
+      }
+      return Reflect.apply(send, this, args);
+    } as typeof client.hot.send;
     await withDeadline(
       server.transformRequest(aliasComponentUrl),
       "initial alias-dependent transform",
@@ -1644,16 +1662,39 @@ if (import.meta.hot) import.meta.hot.accept();
       throw new Error("Unresolved boundary graph identities were unavailable");
     }
 
-    const emitCreation = async (fileName: string, phase: string) => {
+    const emitCreation = async (
+      fileName: string,
+      phase: string,
+      componentUrl: string,
+    ) => {
       const hookCompletion = new Promise<readonly EnvironmentModuleNode[]>(
         (resolve) => {
           resolveHook = resolve;
         },
       );
+      const terminalUpdate = new Promise<HotPayload>((resolve) => {
+        resolveUpdate = resolve;
+      });
       if (!server?.watcher.emit("add", fileName)) {
         throw new Error(`No watcher listener accepted ${phase}`);
       }
-      return withDeadline(hookCompletion, `${phase} hook completion`);
+      // The observer runs before Vite invalidates the client graph. Wait for
+      // the emitted update before requesting the module, just like a client.
+      const [modules, update] = await withDeadline(
+        Promise.all([hookCompletion, terminalUpdate]),
+        `${phase} client update`,
+      );
+      if (
+        update.type !== "update" ||
+        !update.updates.some(
+          ({ acceptedPath }) => acceptedPath === componentUrl,
+        )
+      ) {
+        throw new Error(
+          `Unexpected ${phase} payload: ${JSON.stringify(update)}`,
+        );
+      }
+      return modules;
     };
 
     writeFileSync(
@@ -1667,6 +1708,7 @@ if (import.meta.hot) import.meta.hot.accept();
     const aliasReturnedModules = await emitCreation(
       aliasDependencyPath,
       "alias dependency creation",
+      aliasComponentUrl,
     );
     const aliasMetadata = extractMetadata(
       (
@@ -1688,6 +1730,7 @@ if (import.meta.hot) import.meta.hot.accept();
     const substitutionReturnedModules = await emitCreation(
       substitutionDependencyPath,
       "extension-substitution dependency creation",
+      substitutionComponentUrl,
     );
     const substitutionMetadata = extractMetadata(
       (
