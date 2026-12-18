@@ -2,6 +2,15 @@ name: Storybook browser benchmark
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/storybook-browser-benchmark.yml"
+      - "package.json"
+      - "yarn.lock"
+      - "scripts/benchmark-storybook-browser.mjs"
+      - "packages/vite-plugin-react-docgen-typescript/**"
+      - "playground/**"
   pull_request:
     paths:
       - ".github/workflows/storybook-browser-benchmark.yml"
@@ -50,6 +59,7 @@ jobs:
           EOF_SUMMARY
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: storybook-browser-benchmark
+          name: storybook-browser-benchmark-${{ github.sha }}
           path: .yarn/storybook-browser.json
           if-no-files-found: error
+          retention-days: 90

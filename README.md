@@ -313,7 +313,8 @@ yarn benchmark:storybook --compare-plugin-entry ../candidate/packages/vite-plugi
   --modes on-demand --iterations 5 --output .yarn/storybook-browser.json
 ```
 
-The GitHub **Storybook browser benchmark** workflow runs for relevant PRs and
-can be dispatched manually. It puts raw samples in an artifact and p50/p95
-in the run summary, with no timing gate. It covers the Vite bridge used here,
+The GitHub **Storybook browser benchmark** workflow runs for relevant PRs
+and pushes to `main`, and can be dispatched manually. It retains raw samples
+by commit for 90 days and reports p50/p95 in the run summary, with no timing
+gate. It covers the Vite bridge used here,
 not Storybook 11's default server docgen.

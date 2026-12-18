@@ -531,6 +531,8 @@ async function main() {
 
     const result = {
       schemaVersion: 1,
+      sourceCommit: process.env.GITHUB_SHA ?? null,
+      githubRunId: process.env.GITHUB_RUN_ID ?? null,
       storybook: storybook.version,
       typescript: requireFromRoot("typescript71/package.json").version,
       browser: browser.version(),
