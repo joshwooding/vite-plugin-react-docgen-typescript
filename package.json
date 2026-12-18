@@ -25,7 +25,8 @@
     "biome:ci": "biome ci .",
     "test": "vitest",
     "typecheck": "yarn workspace @joshwooding/vite-plugin-react-docgen-typescript typecheck",
-    "storybook": "yarn workspace playground storybook"
+    "storybook": "yarn workspace playground storybook",
+    "benchmark:storybook": "yarn build && node ./scripts/benchmark-storybook-browser.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.0.0",
@@ -33,6 +34,7 @@
     "@types/node": "^20.19.43",
     "@types/react": "^18.3.33",
     "@vitejs/plugin-react": "^6.3.1",
+    "playwright": "1.66.1",
     "react": "^18.3.1",
     "typescript": "6.0.X",
     "typescript43": "npm:typescript@4.3.5",
