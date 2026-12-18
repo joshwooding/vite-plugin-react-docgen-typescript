@@ -746,6 +746,7 @@ __metadata:
     "@types/node": "npm:^20.19.43"
     "@types/react": "npm:^18.3.33"
     "@vitejs/plugin-react": "npm:^6.3.1"
+    playwright: "npm:1.66.1"
     react: "npm:^18.3.1"
     typescript: "npm:6.0.X"
     typescript43: "npm:typescript@4.3.5"
@@ -4277,6 +4278,26 @@ __metadata:
     vite: "npm:^8.4.4"
   languageName: unknown
   linkType: soft
+
+"playwright-core@npm:1.66.1":
+  version: 1.66.1
+  resolution: "playwright-core@npm:1.66.1"
+  bin:
+    playwright-core: cli.js
+  checksum: 10/0211da43a7dcc60b3b4d15cd730ca9d550f2be1fff593a2c29a7db1f7900056d56afd14cc9a201c6e0f3545144f9d2799bca79adf660f3aeb7dbda26a41c685a
+  languageName: node
+  linkType: hard
+
+"playwright@npm:1.66.1":
+  version: 1.66.1
+  resolution: "playwright@npm:1.66.1"
+  dependencies:
+    playwright-core: "npm:1.66.1"
+  bin:
+    playwright: cli.js
+  checksum: 10/d4c0668f9482bb1454f709560c89b8d0eddb862b3c3db84e11e16a8cd0515c0f774363e2200d9ae216fccd6d9e9127dbd9562a4779ec6b0488af8c821ce0773d
+  languageName: node
+  linkType: hard
 
 "postcss-calc@npm:^10.1.1":
   version: 10.1.1

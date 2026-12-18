@@ -283,3 +283,37 @@ To diagnose native API request amplification without affecting the normal CI
 timings, add `--native-request-profile` when running
 `scripts/benchmark-backends.mjs`. The resulting JSON separates physical
 transport calls from logical requests carried inside TypeScript batch calls.
+
+### Storybook browser benchmark
+
+Run the Storybook 10/Vite playground benchmark with headless Chromium:
+
+```sh
+yarn exec playwright install chromium --only-shell
+yarn benchmark:storybook --output .yarn/storybook-browser.json
+```
+
+It times dev launch to a visible Docs prop row, a shared-type save to updated
+Docs, opening a second affected component, and static build separately. Both
+Docs pages are primed before the edit. The script records Vite's browser
+notification separately from the visible Docs update. It does not navigate
+during the automatic-update window. If the row stays stale, the report marks
+it as stale and measures an explicit refresh separately, never as HMR. By
+default this window is five seconds (`--hmr-timeout-ms` to change it). A static
+sample also verifies that the built Docs table renders.
+Each run uses a scratch playground config, not the regular stories configuration.
+
+The runner uses only native batch mode on builds without on-demand HMR. Once
+supported, the default `--modes auto` also runs on-demand under the same
+TypeScript, browser, and Storybook versions. To compare a separately built
+candidate while retaining the working-tree batch baseline:
+
+```sh
+yarn benchmark:storybook --compare-plugin-entry ../candidate/packages/vite-plugin-react-docgen-typescript/dist/index.mjs \
+  --modes on-demand --iterations 5 --output .yarn/storybook-browser.json
+```
+
+The GitHub **Storybook browser benchmark** workflow runs for relevant PRs and
+can be dispatched manually. It puts raw samples in an artifact and p50/p95
+in the run summary, with no timing gate. It covers the Vite bridge used here,
+not Storybook 11's default server docgen.

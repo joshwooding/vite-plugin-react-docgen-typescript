@@ -15,3 +15,6 @@ dist
 
 # Local planning and verification evidence
 /plans/
+
+# Scratch Storybook browser benchmark fixtures
+/playground/.docgen-browser-*/

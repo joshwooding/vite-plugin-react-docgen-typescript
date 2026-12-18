@@ -1,0 +1,55 @@
+name: Storybook browser benchmark
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/storybook-browser-benchmark.yml"
+      - "package.json"
+      - "yarn.lock"
+      - "scripts/benchmark-storybook-browser.mjs"
+      - "packages/vite-plugin-react-docgen-typescript/**"
+      - "playground/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  storybook-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24"
+          cache: yarn
+      - run: yarn install --immutable
+      - run: yarn exec playwright install --with-deps chromium --only-shell
+      - name: Benchmark real Storybook Docs and save raw timings
+        run: yarn benchmark:storybook --iterations 2 --output .yarn/storybook-browser.json
+      - name: Publish timing summary
+        run: |
+          node --input-type=module <<'EOF_SUMMARY' >> "$GITHUB_STEP_SUMMARY"
+          import { readFileSync } from "node:fs";
+          const result = JSON.parse(readFileSync(".yarn/storybook-browser.json", "utf8"));
+          console.log(`Storybook ${result.storybook}, TypeScript ${result.typescript}, Chromium ${result.browser}; ${result.iterations} sample(s) per lane. Times are p50 / p95 and diagnostic, not pass/fail thresholds. A stale run had no Docs update within ${result.hmrTimeoutMs} ms.\n`);
+          console.log("| Lane | Launch → first Docs | Save → Vite update | Save → automatic Docs update | Manual refresh → Docs | Open second Docs | Static build | Automatic reloads | Stale runs |");
+          console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+          const ms = value => value ? `${value.p50.toFixed(0)} / ${value.p95.toFixed(0)} ms` : "—";
+          for (const lane of result.lanes) {
+            const s = lane.summary;
+            console.log(`| ${lane.label} | ${ms(s.coldDocsMs)} | ${ms(s.viteUpdateMs)} | ${ms(s.sharedEditMs)} | ${ms(s.manualRefreshMs)} | ${ms(s.secondDocsMs)} | ${ms(s.staticBuildMs)} | ${lane.sharedEditOutcomes["automatic-reload"]} | ${lane.sharedEditOutcomes.stale} |`);
+          }
+          EOF_SUMMARY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: storybook-browser-benchmark
+          path: .yarn/storybook-browser.json
+          if-no-files-found: error
