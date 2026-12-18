@@ -175,6 +175,12 @@ jobs:
         run: yarn run typecheck
       - name: Test
         run: yarn run test
+      - name: Verify the packed docgen core without Vite
+        shell: bash
+        run: |
+          yarn build:core
+          yarn workspace @joshwooding/react-docgen-core pack --out "$RUNNER_TEMP/react-docgen-core.tgz"
+          node scripts/verify-core-package.mjs "$RUNNER_TEMP/react-docgen-core.tgz"
       - name: Benchmark fixtures
         run: yarn run benchmark:ci
 

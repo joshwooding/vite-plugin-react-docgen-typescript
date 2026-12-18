@@ -1,0 +1,32 @@
+{
+  "name": "@joshwooding/react-docgen-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Request-driven React component metadata outside Vite",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "bin": "./dist/cli.mjs",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": "20 || >=22"
+  },
+  "scripts": {
+    "build": "unbuild",
+    "typecheck": "tsc6 --noEmit"
+  },
+  "dependencies": {
+    "tinyglobby": "^0.2.16"
+  },
+  "peerDependencies": {
+    "typescript": ">=7.1.2 <8"
+  }
+}

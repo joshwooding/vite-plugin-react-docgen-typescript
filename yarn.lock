@@ -707,6 +707,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@joshwooding/react-docgen-core@workspace:packages/react-docgen-core":
+  version: 0.0.0-use.local
+  resolution: "@joshwooding/react-docgen-core@workspace:packages/react-docgen-core"
+  dependencies:
+    tinyglobby: "npm:^0.2.16"
+  peerDependencies:
+    typescript: ">=7.1.2 <8"
+  bin:
+    react-docgen-core: ./dist/cli.mjs
+  languageName: unknown
+  linkType: soft
+
 "@joshwooding/vite-plugin-react-docgen-typescript-monorepo@workspace:.":
   version: 0.0.0-use.local
   resolution: "@joshwooding/vite-plugin-react-docgen-typescript-monorepo@workspace:."

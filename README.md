@@ -228,6 +228,12 @@ use TypeScript 7. Yarn 4.13 applies an incompatible built-in patch to that
 reverse alias, so Yarn users should install `typescript@6.0.x` under its normal
 name instead and keep TypeScript 7 on the separate alias.
 
+### Standalone metadata
+
+The [experimental core workspace](packages/react-docgen-core) offers a Node
+session and JSON CLI without a Vite runtime. It is private while the schema and
+adapter contracts are being validated. Existing Vite configuration is unchanged.
+
 ### Performance benchmarking
 
 Repository contributors can compare the legacy and ProjectService backends on
