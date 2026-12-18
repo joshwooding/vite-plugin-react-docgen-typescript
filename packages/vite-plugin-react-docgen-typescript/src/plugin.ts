@@ -140,6 +140,7 @@ export function createPlugin(
   backendFactory: DocgenBackendFactory,
 ): Plugin {
   let configRoot = process.cwd();
+  let storybookPreview = false;
   let fileSelection: ResolvedFileSelection | undefined;
   let fileSystemCacheDirectory: string | null = null;
   let selectionFingerprint = "";
@@ -349,12 +350,46 @@ export function createPlugin(
     contextModules: readonly TModule[],
   ): TModule[] | undefined => {
     const modules = new Set(contextModules);
+    const storybookRoots: TModule[] = [];
     for (const transformedFile of affectedFiles) {
       const affectedModules =
         moduleGraph.getModulesByFile(transformedFile) ??
         moduleGraph.getModulesByFile(normalizePath(transformedFile));
       if (!affectedModules) continue;
-      for (const module of affectedModules) modules.add(module);
+      for (const module of affectedModules) {
+        modules.add(module);
+        if (storybookPreview) storybookRoots.push(module);
+      }
+    }
+
+    if (storybookRoots.length > 0) {
+      // React Fast Refresh can stop at the component. Storybook refreshes its
+      // cached story metadata when its virtual story index updates. Include the
+      // affected story roots on that accepted path, not arbitrary importers.
+      const seen = new Set<UpdateModule>(storybookRoots);
+      const pending: UpdateModule[] = [...storybookRoots];
+      for (let index = 0; index < pending.length; index += 1) {
+        const module = pending[index];
+        for (const importer of module.importers ?? []) {
+          if (
+            importer.id?.endsWith(
+              "virtual:/@storybook/builder-vite/storybook-stories.js",
+            )
+          ) {
+            const hasAcceptingPreview = [...(importer.importers ?? [])].some(
+              (preview) =>
+                [...(preview.acceptedHmrDeps ?? [])].some(
+                  (accepted) => accepted === importer,
+                ),
+            );
+            if (hasAcceptingPreview) modules.add(importer as TModule);
+            continue;
+          }
+          if (seen.has(importer)) continue;
+          seen.add(importer);
+          pending.push(importer);
+        }
+      }
     }
     return modules.size > 0 ? [...modules] : undefined;
   };
@@ -935,6 +970,10 @@ export function createPlugin(
         );
       }
       configRoot = resolvedConfig?.root ?? process.cwd();
+      storybookPreview =
+        resolvedConfig?.plugins?.some(
+          ({ name }) => name === "storybook:strip-hmr-boundary-plugin",
+        ) ?? false;
       const { resolveFileSelection } = await import("./utils/fileSelection");
       fileSelection = resolveFileSelection(configRoot, config);
       selectionFingerprint = createFileSelectionFingerprint(fileSelection);
