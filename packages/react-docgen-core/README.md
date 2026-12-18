@@ -12,7 +12,8 @@ node /path/to/repo/packages/react-docgen-core/dist/cli.mjs \
   --project tsconfig.json src/Button.tsx src/Dialog.tsx
 ```
 
-The consumer project needs TypeScript 7.1.2 or later in the 7.x line.
+The consumer project needs TypeScript 7.1.2 or later in the 7.x line and a
+`tsconfig.json` (or a config supplied with `--project`).
 `--compiler` selects an installed package alias, for example `typescript71`
 inside this monorepo. The CLI writes schema-versioned JSON to stdout, with
 one success or error per requested TSX source, and exits nonzero on errors.

@@ -51,6 +51,17 @@ export function ${name}(props: Props) { return null; }
 }
 
 describe("portable native docgen session", () => {
+  it("requires a project instead of scanning an unconfigured directory", async () => {
+    const { rootDir } = fixture();
+    await expect(
+      createDocgenSession({
+        rootDir,
+        compilerSpecifier: "typescript71",
+        tsconfigPath: "missing.json",
+      }),
+    ).rejects.toThrow(/Cannot read docgen tsconfig.*missing\.json/);
+  });
+
   it("returns JSON metadata only for requested components; watches revisions when notified", async () => {
     const { rootDir, props, write } = fixture();
     const session = await createDocgenSession({

@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -89,10 +89,24 @@ export async function createDocgenSession(
 ): Promise<DocgenSession> {
   const rootDir = normalizeBoundaryPath(options.rootDir ?? process.cwd());
   const compilerSpecifier = options.compilerSpecifier ?? "typescript";
+  const tsconfigPath = path.resolve(
+    rootDir,
+    options.tsconfigPath ?? "tsconfig.json",
+  );
+  // Keep the standalone API request-driven. Without a tsconfig the plugin's
+  // fallback scans every TSX file under the root to build an inferred program.
+  const configInfo = await stat(tsconfigPath).catch((error: unknown) => {
+    throw new Error(`Cannot read docgen tsconfig "${tsconfigPath}"`, {
+      cause: error,
+    });
+  });
+  if (!configInfo.isFile()) {
+    throw new Error(`Docgen tsconfig is not a file: "${tsconfigPath}"`);
+  }
   const backend = await createNativeBackendFactory(
     {
       docgenMode: "native",
-      tsconfigPath: options.tsconfigPath,
+      tsconfigPath,
       ...(options.includeDependencyProps ? { propFilter: () => true } : {}),
       shouldExtractValuesFromUnion: true,
       shouldRemoveUndefinedFromOptional: true,
@@ -125,32 +139,41 @@ export async function createDocgenSession(
         const project = await backend.initialize();
         const members = new Set(project.docgenFiles);
         const files = new Map<string, FileResult>();
-        const inputs = [];
-        for (const filePath of requested) {
-          if (!members.has(filePath)) {
-            files.set(filePath, {
-              status: "error",
-              filePath,
-              error: {
-                name: "NotInProject",
-                message:
-                  "File is not a docgen source in the configured project.",
-              },
-            });
-            continue;
-          }
-          try {
-            inputs.push({
-              fileName: filePath,
-              source: await readFile(filePath, "utf8"),
-              revision,
-            });
-          } catch (error) {
-            files.set(filePath, {
-              status: "error",
-              filePath,
-              error: toBackendErrorRecord(error),
-            });
+        const inputs: { fileName: string; source: string; revision: number }[] =
+          [];
+        for (let offset = 0; offset < requested.length; offset += 32) {
+          const sources = await Promise.all(
+            requested.slice(offset, offset + 32).map(async (filePath) => {
+              if (!members.has(filePath)) {
+                files.set(filePath, {
+                  status: "error",
+                  filePath,
+                  error: {
+                    name: "NotInProject",
+                    message:
+                      "File is not a docgen source in the configured project.",
+                  },
+                });
+                return undefined;
+              }
+              try {
+                return {
+                  fileName: filePath,
+                  source: await readFile(filePath, "utf8"),
+                  revision,
+                };
+              } catch (error) {
+                files.set(filePath, {
+                  status: "error",
+                  filePath,
+                  error: toBackendErrorRecord(error),
+                });
+                return undefined;
+              }
+            }),
+          );
+          for (const source of sources) {
+            if (source) inputs.push(source);
           }
         }
         const results = backend.analyzeMany
