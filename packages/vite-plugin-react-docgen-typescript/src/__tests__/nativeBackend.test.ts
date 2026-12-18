@@ -139,6 +139,74 @@ describe("TypeScript 7 native backend", () => {
     }
   });
 
+  it("keeps filtered dependency tracking and preserves metadata for custom filters", async () => {
+    const source = `
+import type { ExternalProps } from "fixture-props";
+export interface Props extends ExternalProps { visible: string }
+export const Component = (_props: Props) => null;
+`;
+    const fixture = createFixture({ "Component.tsx": source });
+    const packageDir = path.join(fixture.root, "node_modules/fixture-props");
+    mkdirSync(packageDir, { recursive: true });
+    writeFileSync(
+      path.join(packageDir, "package.json"),
+      JSON.stringify({ name: "fixture-props", types: "index.d.ts" }),
+    );
+    const declaration = path.join(packageDir, "index.d.ts");
+    writeFileSync(
+      declaration,
+      `
+export interface ExternalProps {
+  /** External mode. */
+  mode?: "on" | "off";
+}
+`,
+    );
+    const analyze = async (options: Options) => {
+      const backend = await createBackend(fixture, options);
+      try {
+        return await backend.analyze({
+          fileName: path.join(fixture.root, "Component.tsx"),
+          revision: 1,
+          source,
+        });
+      } finally {
+        await backend.dispose();
+      }
+    };
+    const defaultResult = await analyze({ docgenMode: "native" });
+    expect(defaultResult.status).toBe("ok");
+    if (defaultResult.status !== "ok") return;
+    expect(Object.keys(defaultResult.components[0]?.props ?? {})).toEqual([
+      "visible",
+    ]);
+    expect(defaultResult.dependencies).toContain(
+      normalizeBoundaryPath(declaration),
+    );
+
+    const filter = vi.fn(() => true);
+    const customResult = await analyze({
+      docgenMode: "native",
+      propFilter: filter,
+      shouldExtractValuesFromUnion: true,
+      shouldRemoveUndefinedFromOptional: true,
+    });
+    expect(customResult.status).toBe("ok");
+    if (customResult.status !== "ok") return;
+    expect(customResult.components[0]?.props.mode?.description).toBe(
+      "External mode.",
+    );
+    expect(customResult.components[0]?.props.mode?.type).toMatchObject({
+      name: "enum",
+      value: [{ value: '"on"' }, { value: '"off"' }],
+    });
+    expect(filter).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "mode", description: "External mode." }),
+      { name: "Component" },
+    );
+    expect(customResult.dependencies).toEqual(defaultResult.dependencies);
+  });
+
   it.each([
     undefined,
     false,

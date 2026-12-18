@@ -952,39 +952,57 @@ const extractNativeComponents = function* ({
           (entry): entry is { declaration: NativeNode; symbol: NativeSymbol } =>
             entry.declaration !== undefined,
         );
-      const propEntryCount = propEntries.length;
+      // The builtin filter only needs the declaring file. Avoid requesting
+      // discarded props' documentation and type display text, but retain their
+      // semantic types and declaration dependencies for edit invalidation.
+      // Custom filters still see the same complete metadata as before.
+      const documentedProps = propEntries.flatMap((entry, index) => {
+        // Use the path as a cheap precheck, not as the filtering decision.
+        // Resolve the actual parent exactly as the normal filter does, since
+        // symlinks and declarations may have different reported paths.
+        const parents =
+          config.propFilter === undefined &&
+          entry.symbol.declarations[0]?.path.includes("node_modules")
+            ? getDeclarationParents(entry.symbol, project, propsParentName)
+            : undefined;
+        return parents?.[0]?.fileName.includes("node_modules")
+          ? []
+          : [{ ...entry, index, parents }];
+      });
+      const typeCount = propEntries.length;
+      const documentedCount = documentedProps.length;
       const propMetadata =
-        propEntryCount > 0
+        typeCount > 0
           ? yield* sync.all(
               ...propEntries.map(({ declaration, symbol }) =>
                 checker.getTypeOfSymbolAtLocation.gen(symbol, declaration),
               ),
-              ...propEntries.map(({ symbol }) =>
+              ...documentedProps.map(({ symbol }) =>
                 symbol.getJsDocTags.gen(checker),
               ),
-              ...propEntries.map(({ symbol }) =>
+              ...documentedProps.map(({ symbol }) =>
                 symbol.getDocumentationComment.gen(checker),
               ),
             )
           : [];
       const propTypes = propMetadata.slice(
         0,
-        propEntryCount,
+        typeCount,
       ) as readonly NativeType[];
       const propTags = propMetadata.slice(
-        propEntryCount,
-        propEntryCount * 2,
+        typeCount,
+        typeCount + documentedCount,
       ) as readonly (readonly {
         readonly name: string;
         readonly text?: string;
       }[])[];
       const propDocumentation = propMetadata.slice(
-        propEntryCount * 2,
+        typeCount + documentedCount,
       ) as readonly string[];
       const formattedPropTypes =
-        propEntries.length > 0
+        documentedCount > 0
           ? yield* sync.all(
-              ...propEntries.map(({ declaration }, index) =>
+              ...documentedProps.map(({ declaration, index }) =>
                 checker.typeToString.gen(propTypes[index], declaration),
               ),
             )
@@ -999,14 +1017,17 @@ const extractNativeComponents = function* ({
         trackedFiles,
       );
 
-      for (const [index, { symbol: propSymbol }] of propEntries.entries()) {
-        const propType = propTypes[index];
-        addSymbolDependencies(propSymbol, dependencies, trackedFiles);
-        const parents = getDeclarationParents(
-          propSymbol,
-          project,
-          propsParentName,
-        );
+      for (const { symbol } of propEntries) {
+        addSymbolDependencies(symbol, dependencies, trackedFiles);
+      }
+      for (const [
+        index,
+        { index: typeIndex, parents: preparedParents, symbol: propSymbol },
+      ] of documentedProps.entries()) {
+        const propType = propTypes[typeIndex];
+        const parents =
+          preparedParents ??
+          getDeclarationParents(propSymbol, project, propsParentName);
         const tags = tagsToRecord(propTags[index]);
         const isRequired = (propSymbol.flags & sync.SymbolFlags.Optional) === 0;
         const runtimeDefaultSource =

@@ -245,6 +245,11 @@ parity, forced-GC heap, and aggregate process memory. CI runs the benchmark on
 Linux and Windows and uploads the JSON report without enforcing a timing
 threshold.
 
+To benchmark a prop-heavy workload where the default filter suppresses
+inherited React declarations, add `--inherit-react-props` to the backend
+benchmark. This fixture adds `ComponentPropsWithoutRef<"button">` while
+keeping the expected authored prop metadata and shared-type edit checks.
+
 The same harness can compare two separately built revisions without loading
 both plugins into one process:
 
