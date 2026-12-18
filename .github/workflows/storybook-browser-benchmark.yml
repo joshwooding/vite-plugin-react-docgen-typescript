@@ -42,8 +42,9 @@ jobs:
       - run: yarn install --immutable
       - run: yarn exec playwright install --with-deps chromium --only-shell
       - name: Benchmark real Storybook Docs and save raw timings
-        run: yarn benchmark:storybook --iterations 2 --output .yarn/storybook-browser.json
+        run: yarn benchmark:storybook --iterations 2 --require-automatic-docs --output .yarn/storybook-browser.json
       - name: Publish timing summary
+        if: always() && hashFiles('.yarn/storybook-browser.json') != ''
         run: |
           node --input-type=module <<'EOF_SUMMARY' >> "$GITHUB_STEP_SUMMARY"
           import { readFileSync } from "node:fs";
@@ -58,6 +59,7 @@ jobs:
           }
           EOF_SUMMARY
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always() && hashFiles('.yarn/storybook-browser.json') != ''
         with:
           name: storybook-browser-benchmark-${{ github.sha }}
           path: .yarn/storybook-browser.json

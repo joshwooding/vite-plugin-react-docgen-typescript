@@ -8,7 +8,14 @@
     }
   },
   "files": {
-    "includes": ["**", "!**/package.json", "!!plans", "!!.yarn", "!!**/dist"]
+    "includes": [
+      "**",
+      "!**/package.json",
+      "!!plans",
+      "!!.yarn",
+      "!!playground/.docgen-browser-*",
+      "!!**/dist"
+    ]
   },
   "linter": {
     "enabled": true,
