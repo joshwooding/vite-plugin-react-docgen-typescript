@@ -63,6 +63,7 @@ export interface FileSystemCacheOptions {
 export type DocgenMode = "legacy" | "native" | "project-service";
 
 export type DocGenOptions = ParserOptions & {
+  nativeHmrStrategy?: "batch" | "on-demand";
   shouldSortUnions?: boolean;
   /**
    * An array of string globs to exclude from docgen. Patterns resolve from the
@@ -249,11 +250,18 @@ export interface PublicLegacyOptions extends PublicOptionsBase {
 export interface PublicNativeOptions extends PublicOptionsBase {
   componentNameResolver?: PublicComponentNameResolver;
   docgenMode: "native";
+  /**
+   * In development, analyze only requested modules after an edit instead of
+   * precomputing metadata for all affected modules.
+   * @default "batch"
+   */
+  nativeHmrStrategy?: "batch" | "on-demand";
 }
 
 export interface PublicDynamicModeOptions extends PublicOptionsBase {
   componentNameResolver?: PublicComponentNameResolver;
   docgenMode: DocgenMode;
+  nativeHmrStrategy?: "batch" | "on-demand";
 }
 
 export type PublicOptions =
@@ -267,6 +275,17 @@ const hasOwnOption = (options: Options, key: keyof Options): boolean =>
   Object.hasOwn(options, key);
 
 export const resolveDocgenRuntimeMode = (options: Options): RuntimeMode => {
+  if (options.nativeHmrStrategy !== undefined) {
+    if (options.docgenMode !== "native") {
+      throw new Error('nativeHmrStrategy requires docgenMode: "native"');
+    }
+    if (
+      options.nativeHmrStrategy !== "batch" &&
+      options.nativeHmrStrategy !== "on-demand"
+    ) {
+      throw new Error('nativeHmrStrategy must be "batch" or "on-demand"');
+    }
+  }
   if (options.docgenMode !== undefined) {
     const conflictingOptions = [
       "EXPERIMENTAL_useWatchProgram",

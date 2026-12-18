@@ -140,6 +140,7 @@ export function createPlugin(
   backendFactory: DocgenBackendFactory,
 ): Plugin {
   let configRoot = process.cwd();
+  let analyzeOnDemand = false;
   let fileSelection: ResolvedFileSelection | undefined;
   let fileSystemCacheDirectory: string | null = null;
   let selectionFingerprint = "";
@@ -173,6 +174,64 @@ export function createPlugin(
   const preparedAnalyses = new Map<Filepath, PreparedAnalysis>();
   const cachedConfigFiles = new Set<Filepath>();
   const warnedMessages = new Set<string>();
+
+  type RequestedAnalysis = {
+    input: AnalyzeInput;
+    resolve: (result: AnalyzeResult) => void;
+    reject: (error: unknown) => void;
+  };
+  const requestedAnalyses = new WeakMap<
+    DocgenBackend,
+    Map<number, RequestedAnalysis[]>
+  >();
+
+  const analyzeRequested = (
+    activeBackend: DocgenBackend,
+    input: AnalyzeInput,
+  ) => {
+    if (!analyzeOnDemand || !activeBackend.analyzeMany) {
+      return activeBackend.analyze(input);
+    }
+    return new Promise<AnalyzeResult>((resolve, reject) => {
+      const queue =
+        requestedAnalyses.get(activeBackend) ??
+        new Map<number, RequestedAnalysis[]>();
+      requestedAnalyses.set(activeBackend, queue);
+      const group = queue.get(input.revision);
+      if (group) {
+        group.push({ input, resolve, reject });
+        return;
+      }
+      const requests = [{ input, resolve, reject }];
+      queue.set(input.revision, requests);
+      // Only coalesce actual transform requests, and never mix revisions or
+      // compiler instances. Vite invalidation still covers every dependent.
+      queueMicrotask(() => {
+        queue.delete(input.revision);
+        const run = async () => {
+          if (requests.length === 1 || !activeBackend.analyzeMany) {
+            const result = await activeBackend.analyze(input);
+            resolve(result);
+            return;
+          }
+          const results = await activeBackend.analyzeMany(
+            requests.map((request) => request.input),
+          );
+          if (results.length !== requests.length) {
+            throw new Error(
+              "Native docgen returned the wrong number of results",
+            );
+          }
+          for (const [index, request] of requests.entries()) {
+            request.resolve(results[index]);
+          }
+        };
+        void run().catch((error) => {
+          for (const request of requests) request.reject(error);
+        });
+      });
+    });
+  };
 
   const emitBenchmarkPhase = (event: InternalBenchmarkPhaseEvent) => {
     try {
@@ -744,7 +803,9 @@ export function createPlugin(
     if (!isConfigChange) {
       deleteCachedTransforms({ warn }, affectedFiles);
     }
-    await prepareAffectedAnalyses(activeBackend, affectedFiles);
+    if (!analyzeOnDemand) {
+      await prepareAffectedAnalyses(activeBackend, affectedFiles);
+    }
     return {
       affectedFiles,
       handled: true,
@@ -935,6 +996,10 @@ export function createPlugin(
         );
       }
       configRoot = resolvedConfig?.root ?? process.cwd();
+      analyzeOnDemand =
+        resolvedConfig?.command === "serve" &&
+        config.docgenMode === "native" &&
+        config.nativeHmrStrategy === "on-demand";
       const { resolveFileSelection } = await import("./utils/fileSelection");
       fileSelection = resolveFileSelection(configRoot, config);
       selectionFingerprint = createFileSelectionFingerprint(fileSelection);
@@ -1095,7 +1160,7 @@ export function createPlugin(
               ? performance.now()
               : 0;
             try {
-              analysis = await activeBackend.analyze({
+              analysis = await analyzeRequested(activeBackend, {
                 fileName: normalizedFileId,
                 revision: analysisRevision,
                 source: src,

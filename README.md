@@ -175,6 +175,24 @@ including `forwardRef` and default exports. Stable TypeScript 7.1.2 is covered
 by the packed-consumer CI lane. Native mode is still experimental and is not
 the default.
 
+### On-demand native HMR
+
+In development, a shared type edit can affect many previously loaded components.
+By default, native docgen extracts their metadata in a batch before returning
+the update. For workflows that usually refresh only a few components, opt into:
+
+```ts
+reactDocgenTypescript({
+  docgenMode: "native",
+  nativeHmrStrategy: "on-demand",
+});
+```
+
+All dependencies are still invalidated. Only requested modules are analyzed,
+and concurrent requests for the same revision are batched. Keep the default
+`"batch"` strategy for consumers that usually refresh the entire catalogue.
+Production build behavior is unchanged.
+
 ### File selection
 
 `include` and `exclude` accept arrays of string globs only; runtime `RegExp`
