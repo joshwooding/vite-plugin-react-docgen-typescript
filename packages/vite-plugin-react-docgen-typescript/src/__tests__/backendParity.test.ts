@@ -274,434 +274,454 @@ describe.each([
     "declare global",
     "root augmentation",
     "UMD global",
-  ] as const)("tracks %s inputs through live edits and restarted persistent caches", async (shape) => {
-    const ambientFile = shape === "UMD global" ? "ambient.d.ts" : "ambient.ts";
-    const changedFile = shape === "declare global" ? "shared.ts" : ambientFile;
-    const changedSource = (phase: string) => {
-      const props = `\n  /** ${phase} ambient tone. */\n  tone: "base" | "${phase}";\n`;
-      if (shape === "global script") return `interface AmbientProps {${props}}`;
-      if (shape === "declare global")
-        return `export interface SharedProps {${props}}`;
-      if (shape === "UMD global")
-        return `export as namespace AmbientLib; export interface Props {${props}}`;
-      return `export {}; declare module "./props" { interface Props {${props}} }`;
-    };
-    const componentSource = `declare namespace JSX { interface Element {} }
+  ] as const)(
+    "tracks %s inputs through live edits and restarted persistent caches",
+    async (shape) => {
+      const ambientFile =
+        shape === "UMD global" ? "ambient.d.ts" : "ambient.ts";
+      const changedFile =
+        shape === "declare global" ? "shared.ts" : ambientFile;
+      const changedSource = (phase: string) => {
+        const props = `\n  /** ${phase} ambient tone. */\n  tone: "base" | "${phase}";\n`;
+        if (shape === "global script")
+          return `interface AmbientProps {${props}}`;
+        if (shape === "declare global")
+          return `export interface SharedProps {${props}}`;
+        if (shape === "UMD global")
+          return `export as namespace AmbientLib; export interface Props {${props}}`;
+        return `export {}; declare module "./props" { interface Props {${props}} }`;
+      };
+      const componentSource = `declare namespace JSX { interface Element {} }
 ${shape === "root augmentation" ? 'import type { Props } from "./props";' : ""}
 export const Component = (_props: ${shape === "root augmentation" ? "Props" : shape === "UMD global" ? "AmbientLib.Props" : "AmbientProps"}): JSX.Element =>
   null as unknown as JSX.Element;
 `;
-    const otherSource = `declare namespace JSX { interface Element {} }
+      const otherSource = `declare namespace JSX { interface Element {} }
 import type { OrdinaryProps } from "./ordinary";
 import "./commonjs.js";
 export const Other = (_props: OrdinaryProps): JSX.Element =>
   null as unknown as JSX.Element;
 `;
-    const ordinarySource = (phase: string) => `export interface OrdinaryProps {
+      const ordinarySource = (
+        phase: string,
+      ) => `export interface OrdinaryProps {
   /** ${phase} ordinary value. */
   value: string;
 }`;
-    const sharedFiles = [ambientFile];
-    const ambientFiles: Record<string, string> = {
-      [changedFile]: changedSource("initial"),
-    };
-    if (shape === "declare global") {
-      ambientFiles["ambient.ts"] = `import type { SharedProps } from "./shared";
+      const sharedFiles = [ambientFile];
+      const ambientFiles: Record<string, string> = {
+        [changedFile]: changedSource("initial"),
+      };
+      if (shape === "declare global") {
+        ambientFiles["ambient.ts"] =
+          `import type { SharedProps } from "./shared";
 declare global { interface AmbientProps extends SharedProps {} }`;
-      sharedFiles.push("shared.ts");
-    } else if (shape === "root augmentation") {
-      ambientFiles["props.ts"] = "export interface Props {}";
-      sharedFiles.push("props.ts");
-    }
-    const fixture = createFixture(
-      {
-        ...ambientFiles,
-        "Component.tsx": componentSource,
-        "Other.tsx": otherSource,
-        "ordinary.ts": ordinarySource("initial"),
-        "ordinary.d.ts": "export interface UnusedProps { value: boolean; }",
-        "local-namespace.ts":
-          "export {}; declare namespace JSX { interface LocalElement {} }",
-        "commonjs.js": "var out = exports; out.value = 1;",
-        "commonjs-require.js": 'const local = require("./commonjs");',
-        "commonjs-define.js":
-          'Object.defineProperty(module.exports, "value", { value: 1 });',
-      },
-      "Component.tsx",
-    );
-    const fixtureConfig = JSON.parse(
-      readFileSync(fixture.tsconfigPath, "utf-8"),
-    );
-    fixtureConfig.compilerOptions.allowJs = true;
-    if (shape === "UMD global")
-      fixtureConfig.compilerOptions.allowUmdGlobalAccess = true;
-    writeFileSync(fixture.tsconfigPath, JSON.stringify(fixtureConfig));
-    const otherFile = path.join(fixture.root, "Other.tsx");
-    const changedPath = path.join(fixture.root, changedFile);
-    const options: Options = {
-      ...modeOptions,
-      fileSystemCache: { directory: fixture.cacheDirectory, enabled: true },
-      shouldExtractValuesFromUnion: true,
-      tsconfigPath: fixture.tsconfigPath,
-    };
-    const expectedDependencies = (file: string) =>
-      [
-        file,
-        ...sharedFiles.map((shared) => path.join(fixture.root, shared)),
-        ...(file === otherFile
-          ? [
-              path.join(fixture.root, "ordinary.ts"),
-              path.join(fixture.root, "commonjs.js"),
-            ]
-          : []),
-      ].sort();
-    const dependencies = new Map<string, readonly string[]>();
-    const analyses = new Map<string, number>();
-    let backend: DocgenBackend | undefined;
-    let createCount = 0;
-    const factory = createLegacyBackendFactory(options);
-    const startPlugin = async () => {
-      const plugin = createPluginWithBackend(options, {
-        ...factory,
-        async create(context) {
-          createCount += 1;
-          const activeBackend = await factory.create(context);
-          backend = activeBackend;
-          return {
-            ...activeBackend,
-            async analyze(request) {
-              const result = await activeBackend.analyze(request);
-              dependencies.set(request.fileName, result.dependencies);
-              analyses.set(
-                request.fileName,
-                (analyses.get(request.fileName) ?? 0) + 1,
-              );
-              return result;
-            },
-          };
-        },
-      });
-      plugins.push(plugin);
-      // @ts-expect-error The focused harness supplies only the resolved fields used.
-      await plugin.configResolved?.({ command: "serve", root: fixture.root });
-      return plugin;
-    };
-    const transform = async (
-      plugin: ReturnType<typeof createPlugin>,
-      fileName: string,
-    ) => {
-      const result = await runTransformHook(
-        plugin,
-        { addWatchFile: vi.fn(), warn: vi.fn() } as never,
-        readFileSync(fileName, "utf-8"),
-        fileName,
-      );
-      if (!result || typeof result === "string")
-        throw new Error("Expected generated metadata");
-      return result.code;
-    };
-    const expectedTone = (phase: string) => ({
-      description: `${phase} ambient tone.`,
-      type: { value: [{ value: '"base"' }, { value: `"${phase}"` }] },
-    });
-    const expectTone = (code: string, phase: string) => {
-      expect
-        .soft(extractGeneratedComponents(code, fixture.root))
-        .toMatchObject([{ props: { tone: expectedTone(phase) } }]);
-    };
-    const componentModule = {
-      id: fixture.componentPath,
-      url: fixture.componentPath,
-    };
-    const otherModule = { id: otherFile, url: otherFile };
-    const hotUpdate = async (
-      plugin: ReturnType<typeof createPlugin>,
-      file: string,
-      source: string,
-      timestamp: number,
-    ) => {
-      // @ts-expect-error The focused harness supplies only the used HMR fields.
-      const modules = await plugin.handleHotUpdate?.call(
-        { warn: vi.fn() },
+        sharedFiles.push("shared.ts");
+      } else if (shape === "root augmentation") {
+        ambientFiles["props.ts"] = "export interface Props {}";
+        sharedFiles.push("props.ts");
+      }
+      const fixture = createFixture(
         {
-          file,
-          modules: [],
-          read: () => source,
-          server: {
-            moduleGraph: {
-              getModulesByFile: (fileName: string) =>
-                fileName === fixture.componentPath
-                  ? new Set([componentModule])
-                  : fileName === otherFile
-                    ? new Set([otherModule])
-                    : undefined,
-              invalidateModule: vi.fn(),
-            },
-          },
-          timestamp,
+          ...ambientFiles,
+          "Component.tsx": componentSource,
+          "Other.tsx": otherSource,
+          "ordinary.ts": ordinarySource("initial"),
+          "ordinary.d.ts": "export interface UnusedProps { value: boolean; }",
+          "local-namespace.ts":
+            "export {}; declare namespace JSX { interface LocalElement {} }",
+          "commonjs.js": "var out = exports; out.value = 1;",
+          "commonjs-require.js": 'const local = require("./commonjs");',
+          "commonjs-define.js":
+            'Object.defineProperty(module.exports, "value", { value: 1 });',
         },
+        "Component.tsx",
       );
-      return modules?.map((module) => module.id).sort();
-    };
+      const fixtureConfig = JSON.parse(
+        readFileSync(fixture.tsconfigPath, "utf-8"),
+      );
+      fixtureConfig.compilerOptions.allowJs = true;
+      if (shape === "UMD global")
+        fixtureConfig.compilerOptions.allowUmdGlobalAccess = true;
+      writeFileSync(fixture.tsconfigPath, JSON.stringify(fixtureConfig));
+      const otherFile = path.join(fixture.root, "Other.tsx");
+      const changedPath = path.join(fixture.root, changedFile);
+      const options: Options = {
+        ...modeOptions,
+        fileSystemCache: { directory: fixture.cacheDirectory, enabled: true },
+        shouldExtractValuesFromUnion: true,
+        tsconfigPath: fixture.tsconfigPath,
+      };
+      const expectedDependencies = (file: string) =>
+        [
+          file,
+          ...sharedFiles.map((shared) => path.join(fixture.root, shared)),
+          ...(file === otherFile
+            ? [
+                path.join(fixture.root, "ordinary.ts"),
+                path.join(fixture.root, "commonjs.js"),
+              ]
+            : []),
+        ].sort();
+      const dependencies = new Map<string, readonly string[]>();
+      const analyses = new Map<string, number>();
+      let backend: DocgenBackend | undefined;
+      let createCount = 0;
+      const factory = createLegacyBackendFactory(options);
+      const startPlugin = async () => {
+        const plugin = createPluginWithBackend(options, {
+          ...factory,
+          async create(context) {
+            createCount += 1;
+            const activeBackend = await factory.create(context);
+            backend = activeBackend;
+            return {
+              ...activeBackend,
+              async analyze(request) {
+                const result = await activeBackend.analyze(request);
+                dependencies.set(request.fileName, result.dependencies);
+                analyses.set(
+                  request.fileName,
+                  (analyses.get(request.fileName) ?? 0) + 1,
+                );
+                return result;
+              },
+            };
+          },
+        });
+        plugins.push(plugin);
+        // @ts-expect-error The focused harness supplies only the resolved fields used.
+        await plugin.configResolved?.({ command: "serve", root: fixture.root });
+        return plugin;
+      };
+      const transform = async (
+        plugin: ReturnType<typeof createPlugin>,
+        fileName: string,
+      ) => {
+        const result = await runTransformHook(
+          plugin,
+          { addWatchFile: vi.fn(), warn: vi.fn() } as never,
+          readFileSync(fileName, "utf-8"),
+          fileName,
+        );
+        if (!result || typeof result === "string")
+          throw new Error("Expected generated metadata");
+        return result.code;
+      };
+      const expectedTone = (phase: string) => ({
+        description: `${phase} ambient tone.`,
+        type: { value: [{ value: '"base"' }, { value: `"${phase}"` }] },
+      });
+      const expectTone = (code: string, phase: string) => {
+        expect
+          .soft(extractGeneratedComponents(code, fixture.root))
+          .toMatchObject([{ props: { tone: expectedTone(phase) } }]);
+      };
+      const componentModule = {
+        id: fixture.componentPath,
+        url: fixture.componentPath,
+      };
+      const otherModule = { id: otherFile, url: otherFile };
+      const hotUpdate = async (
+        plugin: ReturnType<typeof createPlugin>,
+        file: string,
+        source: string,
+        timestamp: number,
+      ) => {
+        // @ts-expect-error The focused harness supplies only the used HMR fields.
+        const modules = await plugin.handleHotUpdate?.call(
+          { warn: vi.fn() },
+          {
+            file,
+            modules: [],
+            read: () => source,
+            server: {
+              moduleGraph: {
+                getModulesByFile: (fileName: string) =>
+                  fileName === fixture.componentPath
+                    ? new Set([componentModule])
+                    : fileName === otherFile
+                      ? new Set([otherModule])
+                      : undefined,
+                invalidateModule: vi.fn(),
+              },
+            },
+            timestamp,
+          },
+        );
+        return modules?.map((module) => module.id).sort();
+      };
 
-    const plugin = await startPlugin();
-    expectTone(await transform(plugin, fixture.componentPath), "initial");
-    expect
-      .soft(readOnlyCacheEntry(fixture.cacheDirectory).dependencies)
-      .toEqual(expectedDependencies(fixture.componentPath));
-    await transform(plugin, otherFile);
-    expect
-      .soft(dependencies.get(otherFile))
-      .toEqual(expectedDependencies(otherFile));
+      const plugin = await startPlugin();
+      expectTone(await transform(plugin, fixture.componentPath), "initial");
+      expect
+        .soft(readOnlyCacheEntry(fixture.cacheDirectory).dependencies)
+        .toEqual(expectedDependencies(fixture.componentPath));
+      await transform(plugin, otherFile);
+      expect
+        .soft(dependencies.get(otherFile))
+        .toEqual(expectedDependencies(otherFile));
 
-    const liveSource = changedSource("live");
-    writeFileSync(changedPath, liveSource);
-    expect
-      .soft(await hotUpdate(plugin, changedPath, liveSource, 1))
-      .toEqual([fixture.componentPath, otherFile].sort());
-    if (!backend) throw new Error("Expected an initialized backend");
-    const fresh = await backend.analyze({
-      fileName: fixture.componentPath,
-      revision: 1,
-      source: componentSource,
-    });
-    expect(fresh.status).toBe("ok");
-    if (fresh.status !== "ok") throw new Error(fresh.error.message);
-    expect(fresh.components[0]?.props.tone).toMatchObject(expectedTone("live"));
-    const liveCode = await transform(plugin, fixture.componentPath);
-    expectTone(liveCode, "live");
-    expect
-      .soft(dependencies.get(fixture.componentPath))
-      .toEqual(expectedDependencies(fixture.componentPath));
-    await transform(plugin, otherFile);
+      const liveSource = changedSource("live");
+      writeFileSync(changedPath, liveSource);
+      expect
+        .soft(await hotUpdate(plugin, changedPath, liveSource, 1))
+        .toEqual([fixture.componentPath, otherFile].sort());
+      if (!backend) throw new Error("Expected an initialized backend");
+      const fresh = await backend.analyze({
+        fileName: fixture.componentPath,
+        revision: 1,
+        source: componentSource,
+      });
+      expect(fresh.status).toBe("ok");
+      if (fresh.status !== "ok") throw new Error(fresh.error.message);
+      expect(fresh.components[0]?.props.tone).toMatchObject(
+        expectedTone("live"),
+      );
+      const liveCode = await transform(plugin, fixture.componentPath);
+      expectTone(liveCode, "live");
+      expect
+        .soft(dependencies.get(fixture.componentPath))
+        .toEqual(expectedDependencies(fixture.componentPath));
+      await transform(plugin, otherFile);
 
-    const ordinaryPath = path.join(fixture.root, "ordinary.ts");
-    const updatedOrdinary = ordinarySource("updated");
-    writeFileSync(ordinaryPath, updatedOrdinary);
-    expect(await hotUpdate(plugin, ordinaryPath, updatedOrdinary, 2)).toEqual([
-      otherFile,
-    ]);
-    const componentAnalyses = analyses.get(fixture.componentPath);
-    expect(await transform(plugin, fixture.componentPath)).toBe(liveCode);
-    expect(analyses.get(fixture.componentPath)).toBe(componentAnalyses);
-    expect(await transform(plugin, otherFile)).toContain(
-      "updated ordinary value.",
-    );
-    const commonJsPath = path.join(fixture.root, "commonjs.js");
-    const commonJsSource = "var out = exports; out.value = 2;";
-    writeFileSync(commonJsPath, commonJsSource);
-    expect(await hotUpdate(plugin, commonJsPath, commonJsSource, 3)).toEqual([
-      otherFile,
-    ]);
-    expect(await transform(plugin, fixture.componentPath)).toBe(liveCode);
-    expect(analyses.get(fixture.componentPath)).toBe(componentAnalyses);
-    await transform(plugin, otherFile);
-    await closePlugin(plugin);
+      const ordinaryPath = path.join(fixture.root, "ordinary.ts");
+      const updatedOrdinary = ordinarySource("updated");
+      writeFileSync(ordinaryPath, updatedOrdinary);
+      expect(await hotUpdate(plugin, ordinaryPath, updatedOrdinary, 2)).toEqual(
+        [otherFile],
+      );
+      const componentAnalyses = analyses.get(fixture.componentPath);
+      expect(await transform(plugin, fixture.componentPath)).toBe(liveCode);
+      expect(analyses.get(fixture.componentPath)).toBe(componentAnalyses);
+      expect(await transform(plugin, otherFile)).toContain(
+        "updated ordinary value.",
+      );
+      const commonJsPath = path.join(fixture.root, "commonjs.js");
+      const commonJsSource = "var out = exports; out.value = 2;";
+      writeFileSync(commonJsPath, commonJsSource);
+      expect(await hotUpdate(plugin, commonJsPath, commonJsSource, 3)).toEqual([
+        otherFile,
+      ]);
+      expect(await transform(plugin, fixture.componentPath)).toBe(liveCode);
+      expect(analyses.get(fixture.componentPath)).toBe(componentAnalyses);
+      await transform(plugin, otherFile);
+      await closePlugin(plugin);
 
-    const warmPlugin = await startPlugin();
-    expectTone(await transform(warmPlugin, fixture.componentPath), "live");
-    expect(createCount).toBe(2);
-    await closePlugin(warmPlugin);
-    writeFileSync(changedPath, changedSource("offline"));
-    const restartedPlugin = await startPlugin();
-    expectTone(
-      await transform(restartedPlugin, fixture.componentPath),
-      "offline",
-    );
-    expect(createCount).toBe(3);
-    expect(dependencies.get(fixture.componentPath)).toEqual(
-      expectedDependencies(fixture.componentPath),
-    );
-  }, 60_000);
+      const warmPlugin = await startPlugin();
+      expectTone(await transform(warmPlugin, fixture.componentPath), "live");
+      expect(createCount).toBe(2);
+      await closePlugin(warmPlugin);
+      writeFileSync(changedPath, changedSource("offline"));
+      const restartedPlugin = await startPlugin();
+      expectTone(
+        await transform(restartedPlugin, fixture.componentPath),
+        "offline",
+      );
+      expect(createCount).toBe(3);
+      expect(dependencies.get(fixture.componentPath)).toEqual(
+        expectedDependencies(fixture.componentPath),
+      );
+    },
+    60_000,
+  );
 });
 
 describe.each([
   ["default", {}],
   ["watch", { EXPERIMENTAL_useWatchProgram: true }],
   ["project service", { EXPERIMENTAL_useProjectService: true }],
-] as const)("compiler-consistent dependency resolution: %s", (_mode, modeOptions) => {
-  const declarationSource = (mode: string, revision: number) =>
-    `export interface Props {
+] as const)(
+  "compiler-consistent dependency resolution: %s",
+  (_mode, modeOptions) => {
+    const declarationSource = (mode: string, revision: number) =>
+      `export interface Props {
   /** ${mode} tone ${revision}. */
   tone: "${mode}-${revision}";
 }
 `;
-  const componentSource = (statement: string, props = "Props") =>
-    `declare namespace JSX { interface Element {} }
+    const componentSource = (statement: string, props = "Props") =>
+      `declare namespace JSX { interface Element {} }
 ${statement}
 export const Component = (_props: ${props}): JSX.Element =>
   null as unknown as JSX.Element;
 `;
 
-  const createConditionalFixture = (files: Record<string, string>) => {
-    const fixture = createFixture(
-      {
-        ...files,
-        "esm.d.ts": declarationSource("esm", 0),
-        "cjs.d.ts": declarationSource("cjs", 0),
-      },
-      Object.keys(files)[0],
-    );
-    writeFileSync(
-      path.join(fixture.root, "package.json"),
-      JSON.stringify({
-        exports: {
-          "./missing": { import: "./missing-esm.d.ts", require: "./cjs.d.ts" },
-          "./props": { import: "./esm.d.ts", require: "./cjs.d.ts" },
+    const createConditionalFixture = (files: Record<string, string>) => {
+      const fixture = createFixture(
+        {
+          ...files,
+          "esm.d.ts": declarationSource("esm", 0),
+          "cjs.d.ts": declarationSource("cjs", 0),
         },
-        name: "conditional-types",
-        type: "module",
-      }),
-    );
-    writeFileSync(
-      fixture.tsconfigPath,
-      JSON.stringify({
-        compilerOptions: {
-          jsx: "preserve",
-          module: "NodeNext",
-          moduleResolution: "NodeNext",
-          skipLibCheck: true,
-          target: "ES2020",
-        },
-        include: ["**/*.tsx", "*.d.ts"],
-      }),
-    );
-    return fixture;
-  };
+        Object.keys(files)[0],
+      );
+      writeFileSync(
+        path.join(fixture.root, "package.json"),
+        JSON.stringify({
+          exports: {
+            "./missing": {
+              import: "./missing-esm.d.ts",
+              require: "./cjs.d.ts",
+            },
+            "./props": { import: "./esm.d.ts", require: "./cjs.d.ts" },
+          },
+          name: "conditional-types",
+          type: "module",
+        }),
+      );
+      writeFileSync(
+        fixture.tsconfigPath,
+        JSON.stringify({
+          compilerOptions: {
+            jsx: "preserve",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            skipLibCheck: true,
+            target: "ES2020",
+          },
+          include: ["**/*.tsx", "*.d.ts"],
+        }),
+      );
+      return fixture;
+    };
 
-  it("tracks the NodeNext declaration selected by each import and refreshes its metadata", async () => {
-    const fixture = createConditionalFixture({
-      "Import.tsx": componentSource(
-        'import type { Props } from "conditional-types/props";',
-      ),
-      "commonjs/Common.tsx": componentSource(
-        'import type { Props } from "conditional-types/props";',
-      ),
-      "Require.tsx": componentSource(
-        'import Required = require("conditional-types/props");',
-        "Required.Props",
-      ),
-      "Attribute.tsx": componentSource(
-        'import type { Props } from "conditional-types/props" with { "resolution-mode": "require" };',
-      ),
-      "Mixed.tsx": `${componentSource(
-        `import type { Props } from "conditional-types/props";
+    it("tracks the NodeNext declaration selected by each import and refreshes its metadata", async () => {
+      const fixture = createConditionalFixture({
+        "Import.tsx": componentSource(
+          'import type { Props } from "conditional-types/props";',
+        ),
+        "commonjs/Common.tsx": componentSource(
+          'import type { Props } from "conditional-types/props";',
+        ),
+        "Require.tsx": componentSource(
+          'import Required = require("conditional-types/props");',
+          "Required.Props",
+        ),
+        "Attribute.tsx": componentSource(
+          'import type { Props } from "conditional-types/props" with { "resolution-mode": "require" };',
+        ),
+        "Mixed.tsx": `${componentSource(
+          `import type { Props } from "conditional-types/props";
 import type { Props as RequiredProps } from "conditional-types/props" with { "resolution-mode": "require" };`,
-      )}
+        )}
 export const RequiredComponent = (_props: RequiredProps): JSX.Element =>
   null as unknown as JSX.Element;`,
-      "RequireCall.tsx": componentSource(
-        'declare function require(specifier: string): unknown; const required = require("conditional-types/props");',
-        "{ value: string }",
-      ),
-    });
-    writeFileSync(
-      path.join(fixture.root, "commonjs", "package.json"),
-      JSON.stringify({ type: "commonjs" }),
-    );
-    const backend = await createDirectBackend(fixture, {
-      ...modeOptions,
-      shouldExtractValuesFromUnion: true,
-    });
-    const cases = [
-      ["Import.tsx", ["esm"]],
-      ["commonjs/Common.tsx", ["cjs"]],
-      ["Require.tsx", ["cjs"]],
-      ["Attribute.tsx", ["cjs"]],
-      ["Mixed.tsx", ["esm", "cjs"]],
-    ] as const;
-    const typeRevisions = { cjs: 0, esm: 0 };
-    const analyze = async (revision: number) => {
-      for (const [file, modes] of cases) {
-        const fileName = path.join(fixture.root, file);
+        "RequireCall.tsx": componentSource(
+          'declare function require(specifier: string): unknown; const required = require("conditional-types/props");',
+          "{ value: string }",
+        ),
+      });
+      writeFileSync(
+        path.join(fixture.root, "commonjs", "package.json"),
+        JSON.stringify({ type: "commonjs" }),
+      );
+      const backend = await createDirectBackend(fixture, {
+        ...modeOptions,
+        shouldExtractValuesFromUnion: true,
+      });
+      const cases = [
+        ["Import.tsx", ["esm"]],
+        ["commonjs/Common.tsx", ["cjs"]],
+        ["Require.tsx", ["cjs"]],
+        ["Attribute.tsx", ["cjs"]],
+        ["Mixed.tsx", ["esm", "cjs"]],
+      ] as const;
+      const typeRevisions = { cjs: 0, esm: 0 };
+      const analyze = async (revision: number) => {
+        for (const [file, modes] of cases) {
+          const fileName = path.join(fixture.root, file);
+          const result = await backend.analyze({
+            fileName,
+            revision,
+            source: readFileSync(fileName, "utf-8"),
+          });
+          expect(result.status).toBe("ok");
+          if (result.status !== "ok") throw new Error(result.error.message);
+          expect(
+            result.components.map((component) => component.props.tone),
+          ).toMatchObject(
+            modes.map((mode) => ({
+              description: `${mode} tone ${typeRevisions[mode]}.`,
+              type: { name: `"${mode}-${typeRevisions[mode]}"` },
+            })),
+          );
+          expect(result.dependencies).toEqual(
+            [
+              fileName,
+              ...modes.map((mode) => path.join(fixture.root, `${mode}.d.ts`)),
+            ].sort(),
+          );
+          expect(result.unresolvedDependencies).toEqual([]);
+        }
+      };
+      try {
+        await analyze(0);
+        const requireFile = path.join(fixture.root, "RequireCall.tsx");
+        const required = await backend.analyze({
+          fileName: requireFile,
+          revision: 0,
+          source: readFileSync(requireFile, "utf-8"),
+        });
+        expect(required.status).toBe("ok");
+        expect(required.dependencies).toEqual(
+          [requireFile, path.join(fixture.root, "cjs.d.ts")].sort(),
+        );
+        for (const [revision, mode] of [
+          [1, "esm"],
+          [2, "cjs"],
+        ] as const) {
+          const source = declarationSource(mode, revision);
+          const fileName = path.join(fixture.root, `${mode}.d.ts`);
+          writeFileSync(fileName, source);
+          const update = await backend.update({
+            affectedComponentFiles: cases
+              .filter(([, targets]) =>
+                targets.some((target) => target === mode),
+              )
+              .map(([file]) => path.join(fixture.root, file)),
+            change: { fileName, kind: "change", revision, source },
+          });
+          expect(
+            update.status === "pending"
+              ? (await update.ready).status
+              : update.status,
+          ).toBe("ready");
+          typeRevisions[mode] = revision;
+          await analyze(revision);
+        }
+      } finally {
+        await backend.dispose();
+      }
+    }, 60_000);
+
+    it("records a missing NodeNext import target instead of the existing require target", async () => {
+      const fixture = createConditionalFixture({
+        "Missing.tsx": componentSource(
+          'import type { Props } from "conditional-types/missing";',
+        ),
+      });
+      const backend = await createDirectBackend(fixture, modeOptions);
+      try {
         const result = await backend.analyze({
-          fileName,
-          revision,
-          source: readFileSync(fileName, "utf-8"),
+          fileName: fixture.componentPath,
+          revision: 0,
+          source: readFileSync(fixture.componentPath, "utf-8"),
         });
         expect(result.status).toBe("ok");
-        if (result.status !== "ok") throw new Error(result.error.message);
-        expect(
-          result.components.map((component) => component.props.tone),
-        ).toMatchObject(
-          modes.map((mode) => ({
-            description: `${mode} tone ${typeRevisions[mode]}.`,
-            type: { name: `"${mode}-${typeRevisions[mode]}"` },
-          })),
+        expect(result.unresolvedDependencies).toContain(
+          path.join(fixture.root, "missing-esm.d.ts"),
         );
-        expect(result.dependencies).toEqual(
-          [
-            fileName,
-            ...modes.map((mode) => path.join(fixture.root, `${mode}.d.ts`)),
-          ].sort(),
+        expect(result.dependencies).toEqual([fixture.componentPath]);
+        expect(result.unresolvedDependencies).not.toContain(
+          path.join(fixture.root, "cjs.d.ts"),
         );
-        expect(result.unresolvedDependencies).toEqual([]);
+      } finally {
+        await backend.dispose();
       }
-    };
-    try {
-      await analyze(0);
-      const requireFile = path.join(fixture.root, "RequireCall.tsx");
-      const required = await backend.analyze({
-        fileName: requireFile,
-        revision: 0,
-        source: readFileSync(requireFile, "utf-8"),
-      });
-      expect(required.status).toBe("ok");
-      expect(required.dependencies).toEqual(
-        [requireFile, path.join(fixture.root, "cjs.d.ts")].sort(),
-      );
-      for (const [revision, mode] of [
-        [1, "esm"],
-        [2, "cjs"],
-      ] as const) {
-        const source = declarationSource(mode, revision);
-        const fileName = path.join(fixture.root, `${mode}.d.ts`);
-        writeFileSync(fileName, source);
-        const update = await backend.update({
-          affectedComponentFiles: cases
-            .filter(([, targets]) => targets.some((target) => target === mode))
-            .map(([file]) => path.join(fixture.root, file)),
-          change: { fileName, kind: "change", revision, source },
-        });
-        expect(
-          update.status === "pending"
-            ? (await update.ready).status
-            : update.status,
-        ).toBe("ready");
-        typeRevisions[mode] = revision;
-        await analyze(revision);
-      }
-    } finally {
-      await backend.dispose();
-    }
-  }, 60_000);
-
-  it("records a missing NodeNext import target instead of the existing require target", async () => {
-    const fixture = createConditionalFixture({
-      "Missing.tsx": componentSource(
-        'import type { Props } from "conditional-types/missing";',
-      ),
     });
-    const backend = await createDirectBackend(fixture, modeOptions);
-    try {
-      const result = await backend.analyze({
-        fileName: fixture.componentPath,
-        revision: 0,
-        source: readFileSync(fixture.componentPath, "utf-8"),
-      });
-      expect(result.status).toBe("ok");
-      expect(result.unresolvedDependencies).toContain(
-        path.join(fixture.root, "missing-esm.d.ts"),
-      );
-      expect(result.dependencies).toEqual([fixture.componentPath]);
-      expect(result.unresolvedDependencies).not.toContain(
-        path.join(fixture.root, "cjs.d.ts"),
-      );
-    } finally {
-      await backend.dispose();
-    }
-  });
-});
+  },
+);
 
 it("uses referenced ProjectService paths and ambient inputs after analyzing the root", async () => {
   const root = createTemporaryDirectory();

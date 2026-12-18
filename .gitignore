@@ -17,4 +17,4 @@ dist
 /plans/
 
 # Scratch Storybook browser benchmark fixtures
-/playground/.docgen-browser-*/
+/benchmarks/storybook10/.docgen-browser-*/

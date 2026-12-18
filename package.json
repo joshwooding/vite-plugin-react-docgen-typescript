@@ -2,7 +2,8 @@
   "name": "@joshwooding/vite-plugin-react-docgen-typescript-monorepo",
   "workspaces": [
     "packages/*",
-    "playground"
+    "playground",
+    "benchmarks/storybook10"
   ],
   "keywords": [
     "vite",
@@ -29,20 +30,20 @@
     "benchmark:storybook": "yarn build && node ./scripts/benchmark-storybook-browser.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.0.0",
+    "@biomejs/biome": "^2.6.11",
     "@changesets/cli": "^3.2.0",
-    "@types/node": "^20.19.43",
-    "@types/react": "^18.3.33",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
     "@vitejs/plugin-react": "^6.3.1",
     "playwright": "1.66.1",
-    "react": "^18.3.1",
+    "react": "^19.3.1",
     "typescript": "6.0.X",
     "typescript43": "npm:typescript@4.3.5",
     "typescript6": "npm:@typescript/typescript6@6.0.X",
     "typescript71": "npm:typescript@7.1.2",
-    "unbuild": "^3.0.0",
+    "unbuild": "^3.6.1",
     "vite": "^8.4.4",
-    "vitest": "^4.1.12",
+    "vitest": "^5.1.2",
     "yaml": "^2.9.1"
   },
   "resolutions": {
