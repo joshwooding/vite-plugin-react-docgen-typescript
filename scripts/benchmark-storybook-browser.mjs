@@ -136,9 +136,16 @@ export function ${name}({ tone }: SharedProps) {
 }
 `,
     );
+    if (name === "Beta") {
+      await writeFile(
+        path.join(fixture, "beta-exports.ts"),
+        'export { Beta } from "./Beta";',
+      );
+    }
+    const entryName = name === "Beta" ? "beta-exports" : name;
     await writeFile(
       path.join(fixture, `${name}.stories.tsx`),
-      `import { ${name} } from "./${name}";
+      `import { ${name} } from "./${entryName}";
 export default {
   title: "Docgen benchmark/${name}",
   component: ${name},
@@ -428,12 +435,13 @@ async function main() {
       "compare-plugin-entry": { type: "string" },
       "skip-static": { type: "boolean", default: false },
       "hmr-timeout-ms": { type: "string", default: "5000" },
+      "require-automatic-docs": { type: "boolean", default: false },
       help: { type: "boolean" },
     },
   });
   if (values.help) {
     console.log(
-      "Storybook browser benchmark: [--iterations 3] [--modes auto|batch|on-demand|batch,on-demand] [--compare-plugin-entry path/to/dist/index.mjs] [--skip-static] [--hmr-timeout-ms 5000] [--output file.json]",
+      "Storybook browser benchmark: [--iterations 3] [--modes auto|batch|on-demand|batch,on-demand] [--compare-plugin-entry path/to/dist/index.mjs] [--skip-static] [--hmr-timeout-ms 5000] [--require-automatic-docs] [--output file.json]",
     );
     return;
   }
@@ -583,6 +591,18 @@ async function main() {
       const output = path.resolve(values.output);
       await mkdir(path.dirname(output), { recursive: true });
       await writeFile(output, `${json}\n`);
+    }
+    if (values["require-automatic-docs"]) {
+      const failures = lanes
+        .filter((lane) =>
+          lane.samples.some((sample) => sample.sharedEditOutcome === "stale"),
+        )
+        .map((lane) => lane.label);
+      assert.equal(
+        failures.length,
+        0,
+        `Docs stayed stale until manually refreshed: ${failures.join(", ")}`,
+      );
     }
   } finally {
     await browser?.close();

@@ -319,6 +319,9 @@ Storybook 11’s default server docgen and does not load this Vite plugin.
 
 The GitHub **Storybook browser benchmark** workflow runs for relevant PRs
 and pushes to `main`, and can be dispatched manually. It retains raw samples
-by commit for 90 days and reports p50/p95 in the run summary, with no timing
-gate. It covers the Vite bridge used here,
+by commit for 90 days and reports p50/p95 in the run summary. CI also runs
+with `--require-automatic-docs`: it fails if the Docs table stays stale until
+a manual refresh, while still saving the timing report. In-place updates and
+automatic preview reloads are reported separately. Timing variation does not
+fail CI. It covers the Vite bridge used here,
 not Storybook 11's default server docgen.
