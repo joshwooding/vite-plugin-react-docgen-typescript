@@ -754,12 +754,43 @@ const addSymbolDependencies = (
   symbol: NativeSymbol | undefined,
   dependencies: Set<string>,
   trackedFiles: ReadonlySet<string>,
+  normalizedDeclarationPaths: Map<string, string>,
 ) => {
   if (!symbol) return;
   for (const declaration of symbol.declarations) {
-    const declarationPath = normalizeBoundaryPath(declaration.path);
+    const key = declaration.path;
+    let declarationPath = normalizedDeclarationPaths.get(key);
+    if (declarationPath === undefined) {
+      declarationPath = normalizeBoundaryPath(key);
+      normalizedDeclarationPaths.set(key, declarationPath);
+    }
     if (trackedFiles.has(declarationPath)) dependencies.add(declarationPath);
   }
+};
+
+// TypeScript 7.1 re-requests type-reference arguments through the checker.
+// Reuse only exact compiler objects in this snapshot and project, with a
+// bound for large projects. The other Type getters keep their own caches.
+interface NativeTypeArgumentCache {
+  entries: WeakMap<NativeType, readonly NativeType[]>;
+  remaining: number;
+}
+
+const MAX_CACHED_NATIVE_TYPE_ARGUMENTS = 4096;
+
+const getReferenceTypeArguments = function* (
+  checker: NativeChecker,
+  type: Parameters<NativeChecker["getTypeArguments"]>[0],
+  cache: NativeTypeArgumentCache,
+): NativeRequestGenerator<readonly NativeType[]> {
+  const cached = cache.entries.get(type);
+  if (cached !== undefined) return cached;
+  const resolved = yield* checker.getTypeArguments.gen(type);
+  if (cache.remaining > 0 && !cache.entries.has(type)) {
+    cache.entries.set(type, resolved);
+    cache.remaining -= 1;
+  }
+  return resolved;
 };
 
 const addTypeDependencies = function* (
@@ -770,6 +801,8 @@ const addTypeDependencies = function* (
   seenTypes: Set<number>,
   sync: NativeSyncModule,
   trackedFiles: ReadonlySet<string>,
+  normalizedDeclarationPaths: Map<string, string>,
+  typeArgumentCache: NativeTypeArgumentCache,
 ): NativeRequestGenerator<void> {
   let pendingTypes = [...initialTypes];
 
@@ -794,7 +827,9 @@ const addTypeDependencies = function* (
       ...types.map((type) => type.getAliasSymbol.gen()),
       ...types.map((type) => type.getAliasTypeArguments.gen()),
       ...compoundTypes.map((type) => type.getTypes.gen()),
-      ...typeReferences.map((type) => checker.getTypeArguments.gen(type)),
+      ...typeReferences.map((type) =>
+        getReferenceTypeArguments(checker, type, typeArgumentCache),
+      ),
       ...classOrInterfaceTypes.map((type) => type.getBaseTypes.gen()),
     );
     let resultOffset = 0;
@@ -830,10 +865,20 @@ const addTypeDependencies = function* (
     }
 
     for (const symbol of symbols) {
-      addSymbolDependencies(symbol, dependencies, trackedFiles);
+      addSymbolDependencies(
+        symbol,
+        dependencies,
+        trackedFiles,
+        normalizedDeclarationPaths,
+      );
     }
     for (const symbol of aliasSymbols) {
-      addSymbolDependencies(symbol, dependencies, trackedFiles);
+      addSymbolDependencies(
+        symbol,
+        dependencies,
+        trackedFiles,
+        normalizedDeclarationPaths,
+      );
     }
 
     pendingTypes = [
@@ -845,11 +890,28 @@ const addTypeDependencies = function* (
   }
 };
 
+interface CachedNativePropMetadata {
+  readonly declaration: NativeNode;
+  readonly type: NativeType;
+  readonly formatted?: string;
+  readonly tags?: readonly { readonly name: string; readonly text?: string }[];
+  readonly documentation?: string;
+}
+
+interface NativePropMetadataCache {
+  readonly entries: WeakMap<NativeSymbol, CachedNativePropMetadata>;
+  readonly typeArguments: NativeTypeArgumentCache;
+  writes: number;
+}
+
+const MAX_CACHED_NATIVE_PROP_WRITES = 8192;
+
 const extractNativeComponents = function* ({
   ast,
   config,
   fileName,
   project,
+  propMetadataCache,
   sourceFile,
   sync,
   trackedFiles,
@@ -858,6 +920,7 @@ const extractNativeComponents = function* ({
   config: Options;
   fileName: string;
   project: NativeProject;
+  propMetadataCache: NativePropMetadataCache;
   sourceFile: NativeSourceFile;
   sync: NativeSyncModule;
   trackedFiles: ReadonlySet<string>;
@@ -866,6 +929,7 @@ const extractNativeComponents = function* ({
   const compoundTypesById = new Map<number, readonly NativeType[]>();
   const dependencies = new Set<string>([normalizeBoundaryPath(fileName)]);
   const seenDependencyTypes = new Set<number>();
+  const normalizedDeclarationPaths = new Map<string, string>();
   const moduleSymbol = yield* checker.getSymbolOfSourceFile.gen(fileName);
   if (!moduleSymbol) return { components: [], dependencies };
   const exports = yield* checker.getExportsOfModule.gen(moduleSymbol);
@@ -910,7 +974,12 @@ const extractNativeComponents = function* ({
       );
     const signature = (yield* componentType.getCallSignatures.gen())[0];
     if (!signature) continue;
-    addSymbolDependencies(componentSymbol, dependencies, trackedFiles);
+    addSymbolDependencies(
+      componentSymbol,
+      dependencies,
+      trackedFiles,
+      normalizedDeclarationPaths,
+    );
 
     const componentTags = tagsToRecord(componentTagInfo);
     // Legacy naming callbacks receive the resolved symbol, including aliases.
@@ -952,43 +1021,85 @@ const extractNativeComponents = function* ({
           (entry): entry is { declaration: NativeNode; symbol: NativeSymbol } =>
             entry.declaration !== undefined,
         );
-      const propEntryCount = propEntries.length;
-      const propMetadata =
-        propEntryCount > 0
+      // The builtin filter only needs the declaring file. Avoid requesting
+      // discarded props' documentation and type display text, but retain their
+      // semantic types and declaration dependencies for edit invalidation.
+      // Custom filters still see the same complete metadata as before.
+      const documentedProps = propEntries.flatMap((entry, index) => {
+        // Use the path as a cheap precheck, not as the filtering decision.
+        // Resolve the actual parent exactly as the normal filter does, since
+        // symlinks and declarations may have different reported paths.
+        const parents =
+          config.propFilter === undefined &&
+          entry.symbol.declarations[0]?.path.includes("node_modules")
+            ? getDeclarationParents(entry.symbol, project, propsParentName)
+            : undefined;
+        return parents?.[0]?.fileName.includes("node_modules")
+          ? []
+          : [{ ...entry, index, parents }];
+      });
+      // Reuse only compiler-identical symbols and declaration objects from
+      // this project snapshot. Do not cache component-specific defaults,
+      // dependency attribution, or outputs of user-supplied filters.
+      const cached = propEntries.map(({ symbol, declaration }) => {
+        const entry = propMetadataCache.entries.get(symbol);
+        return entry?.declaration === declaration ? entry : undefined;
+      });
+      const missingTypes = propEntries.flatMap((entry, i) =>
+        cached[i] ? [] : [{ ...entry, index: i }],
+      );
+      const missingDocs = documentedProps.filter(
+        ({ index }) => cached[index]?.formatted === undefined,
+      );
+      const fresh =
+        missingTypes.length + missingDocs.length > 0
           ? yield* sync.all(
-              ...propEntries.map(({ declaration, symbol }) =>
+              ...missingTypes.map(({ declaration, symbol }) =>
                 checker.getTypeOfSymbolAtLocation.gen(symbol, declaration),
               ),
-              ...propEntries.map(({ symbol }) =>
+              ...missingDocs.map(({ symbol }) =>
                 symbol.getJsDocTags.gen(checker),
               ),
-              ...propEntries.map(({ symbol }) =>
+              ...missingDocs.map(({ symbol }) =>
                 symbol.getDocumentationComment.gen(checker),
               ),
             )
           : [];
-      const propTypes = propMetadata.slice(
-        0,
-        propEntryCount,
-      ) as readonly NativeType[];
-      const propTags = propMetadata.slice(
-        propEntryCount,
-        propEntryCount * 2,
-      ) as readonly (readonly {
-        readonly name: string;
-        readonly text?: string;
-      }[])[];
-      const propDocumentation = propMetadata.slice(
-        propEntryCount * 2,
-      ) as readonly string[];
-      const formattedPropTypes =
-        propEntries.length > 0
+      const metadata = [...cached] as (CachedNativePropMetadata | undefined)[];
+      for (const [i, { declaration, index }] of missingTypes.entries()) {
+        metadata[index] = { declaration, type: fresh[i] as NativeType };
+      }
+      const propTypes = metadata.map((entry) => entry!.type);
+      const formatted =
+        missingDocs.length > 0
           ? yield* sync.all(
-              ...propEntries.map(({ declaration }, index) =>
+              ...missingDocs.map(({ declaration, index }) =>
                 checker.typeToString.gen(propTypes[index], declaration),
               ),
             )
           : [];
+      for (const [i, { index }] of missingDocs.entries()) {
+        metadata[index] = {
+          ...metadata[index]!,
+          formatted: formatted[i],
+          tags: fresh[
+            missingTypes.length + i
+          ] as CachedNativePropMetadata["tags"],
+          documentation: fresh[
+            missingTypes.length + missingDocs.length + i
+          ] as string,
+        };
+      }
+      for (const [i, { symbol }] of propEntries.entries()) {
+        const entry = metadata[i]!;
+        if (
+          entry !== cached[i] &&
+          propMetadataCache.writes < MAX_CACHED_NATIVE_PROP_WRITES
+        ) {
+          propMetadataCache.entries.set(symbol, entry);
+          propMetadataCache.writes += 1;
+        }
+      }
       yield* addTypeDependencies(
         [propsType, ...propTypes],
         checker,
@@ -997,17 +1108,29 @@ const extractNativeComponents = function* ({
         seenDependencyTypes,
         sync,
         trackedFiles,
+        normalizedDeclarationPaths,
+        propMetadataCache.typeArguments,
       );
 
-      for (const [index, { symbol: propSymbol }] of propEntries.entries()) {
-        const propType = propTypes[index];
-        addSymbolDependencies(propSymbol, dependencies, trackedFiles);
-        const parents = getDeclarationParents(
-          propSymbol,
-          project,
-          propsParentName,
+      for (const { symbol } of propEntries) {
+        addSymbolDependencies(
+          symbol,
+          dependencies,
+          trackedFiles,
+          normalizedDeclarationPaths,
         );
-        const tags = tagsToRecord(propTags[index]);
+      }
+      for (const {
+        index: typeIndex,
+        parents: preparedParents,
+        symbol: propSymbol,
+      } of documentedProps) {
+        const propType = propTypes[typeIndex];
+        const parents =
+          preparedParents ??
+          getDeclarationParents(propSymbol, project, propsParentName);
+        const propMetadata = metadata[typeIndex]!;
+        const tags = tagsToRecord(propMetadata.tags ?? []);
         const isRequired = (propSymbol.flags & sync.SymbolFlags.Optional) === 0;
         const runtimeDefaultSource =
           objectDefaults.get(propSymbol.name) ??
@@ -1023,14 +1146,14 @@ const extractNativeComponents = function* ({
           ...(parents.length > 0 ? { declarations: parents } : {}),
           defaultValue:
             defaultSource === undefined ? null : { value: defaultValue },
-          description: normalizeDocumentation(propDocumentation[index]),
+          description: normalizeDocumentation(propMetadata.documentation ?? ""),
           name: propSymbol.name,
           ...(parents[0] ? { parent: parents[0] } : {}),
           required: isRequired && runtimeDefaultSource === undefined,
           ...(config.shouldIncludePropTagMap === false ? {} : { tags }),
           type: getDocgenType({
             config,
-            formatted: formattedPropTypes[index],
+            formatted: propMetadata.formatted!,
             isRequired,
             project,
             symbol: propSymbol,
@@ -1141,6 +1264,11 @@ const createNativeBackend = async (
 
   const getProjectState = (): BackendProjectState => cachedProjectState;
 
+  let propMetadataByProject = new WeakMap<
+    NativeProject,
+    NativePropMetadataCache
+  >();
+
   const disposeProgramState = () => {
     standaloneProgram?.dispose();
     standaloneProgram = undefined;
@@ -1164,6 +1292,7 @@ const createNativeBackend = async (
     snapshot = undefined;
     openProjectPaths = [];
     projects = [];
+    propMetadataByProject = new WeakMap();
     projectByFile.clear();
     sourceFileClassifications.clear();
   };
@@ -1298,7 +1427,6 @@ const createNativeBackend = async (
       config.__benchmark.getNativeTimingInfo = () => api?.getTimingInfo();
       config.__benchmark.resetNativeTimingInfo = () => api?.resetTimingInfo();
     }
-    rootFiles = await discoverDocgenFiles(rootDir, selection);
     const requestedConfig = config.tsconfigPath ?? "tsconfig.json";
     const candidateConfig = resolveTsconfigPath(rootDir, requestedConfig);
     configPath =
@@ -1308,6 +1436,7 @@ const createNativeBackend = async (
         : undefined;
 
     if (configPath) {
+      rootFiles = [];
       openProjectPaths = discoverReferencedConfigs(api, configPath);
       snapshot = usesExplicitSnapshots
         ? api.createSnapshot({
@@ -1319,6 +1448,7 @@ const createNativeBackend = async (
           });
       projects = snapshot.getProjects();
     } else {
+      rootFiles = await discoverDocgenFiles(rootDir, selection);
       const compilerOptions = {
         jsx: sync.JsxEmit.React,
         module: sync.ModuleKind.CommonJS,
@@ -1377,11 +1507,24 @@ const createNativeBackend = async (
         `Source file "${fileName}" was not found in the TypeScript native project`,
       );
     }
+    let propMetadataCache = propMetadataByProject.get(project);
+    if (!propMetadataCache) {
+      propMetadataCache = {
+        entries: new WeakMap(),
+        typeArguments: {
+          entries: new WeakMap(),
+          remaining: MAX_CACHED_NATIVE_TYPE_ARGUMENTS,
+        },
+        writes: 0,
+      };
+      propMetadataByProject.set(project, propMetadataCache);
+    }
     return yield* extractNativeComponents({
       ast,
       config,
       fileName,
       project,
+      propMetadataCache,
       sourceFile,
       sync,
       trackedFiles: analysisTrackedFiles,
@@ -1620,6 +1763,7 @@ const createNativeBackend = async (
       projects = [standaloneProgram.getProject()];
       previousProgram.dispose();
     }
+    propMetadataByProject = new WeakMap();
     synchronizeProjectState();
 
     return trackedFiles.has(changedFile) || change.kind === "delete"
