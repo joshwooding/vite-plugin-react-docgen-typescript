@@ -545,6 +545,75 @@ export const Component = (_props: Props) => null;
     }
   });
 
+  it("keeps shared native metadata fresh and component defaults independent", async () => {
+    const makeProps = (description: string, valueType: string) =>
+      `export interface BaseProps<T> {
+  /** ${description} */
+  value: T;
+}
+export type Props = BaseProps<${valueType}>;
+`;
+    const makeComponent = (name: string, defaultValue: string) =>
+      `import type { Props } from "./props";
+export const ${name} = ({ value = ${defaultValue} }: Props) => null;
+`;
+    const fixture = createFixture({
+      "First.tsx": makeComponent("First", '"one"'),
+      "Second.tsx": makeComponent("Second", '"two"'),
+      "props.ts": makeProps("Before.", "string"),
+    });
+    const backend = await createBackend(fixture);
+    const files = ["First.tsx", "Second.tsx"].map((file) =>
+      path.join(fixture.root, file),
+    );
+    const propsPath = path.join(fixture.root, "props.ts");
+    const analyze = async (fileName: string, revision: number) => {
+      const result = await backend.analyze({
+        fileName,
+        revision,
+        source: readFileSync(fileName, "utf-8"),
+      });
+      expect(result.status).toBe("ok");
+      if (result.status !== "ok") throw new Error("Missing docgen metadata");
+      expect(result.dependencies).toContain(normalizeBoundaryPath(propsPath));
+      return result.components[0]?.props.value;
+    };
+    try {
+      for (const [index, fileName] of files.entries()) {
+        expect(await analyze(fileName, 1)).toMatchObject({
+          description: "Before.",
+          defaultValue: { value: index === 0 ? "one" : "two" },
+          type: { name: "string" },
+        });
+      }
+      const updated = makeProps("After.", '"one" | "two" | "three"');
+      writeFileSync(propsPath, updated);
+      await backend.update({
+        affectedComponentFiles: files,
+        change: {
+          fileName: propsPath,
+          kind: "change",
+          revision: 2,
+          source: updated,
+        },
+      });
+      for (const [index, fileName] of files.entries()) {
+        const prop = await analyze(fileName, 2);
+        expect(prop).toMatchObject({
+          description: "After.",
+          defaultValue: { value: index === 0 ? "one" : "two" },
+        });
+        expect(prop?.type.name.split(" | ").sort()).toEqual([
+          '"one"',
+          '"three"',
+          '"two"',
+        ]);
+      }
+    } finally {
+      await backend.dispose();
+    }
+  });
+
   it.each([false, true])(
     "analyzes an in-memory source override (standalone=%s)",
     async (standalone) => {
