@@ -65,7 +65,7 @@
       "node": "24",
       "typescript": "7.1.2",
       "vite": "8.4.4",
-      "modes": ["native"],
+      "modes": ["default", "native"],
       "purpose": "Stable TypeScript 7.1 native API"
     },
     {
