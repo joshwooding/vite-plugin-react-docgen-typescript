@@ -1,4 +1,5 @@
 import type { Plugin } from "vite";
+import { createDefaultBackendFactory } from "./docgen/defaultBackend";
 import { createLegacyBackendFactory } from "./docgen/legacyBackend";
 import { createNativeBackendFactory } from "./docgen/nativeBackend";
 import { createPlugin } from "./plugin";
@@ -26,10 +27,13 @@ export default function reactDocgenTypescript(
   publicConfig: PublicOptions = {},
 ): Plugin {
   const config = publicConfig as Options;
+  const runtimeMode = resolveDocgenRuntimeMode(config);
   const backendFactory =
-    resolveDocgenRuntimeMode(config) === "native"
+    runtimeMode === "native"
       ? createNativeBackendFactory(config)
-      : createLegacyBackendFactory(config);
+      : runtimeMode === "default" && config.docgenMode === undefined
+        ? createDefaultBackendFactory(config)
+        : createLegacyBackendFactory(config);
 
   return createPlugin(config, backendFactory);
 }

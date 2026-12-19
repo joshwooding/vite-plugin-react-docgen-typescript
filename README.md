@@ -34,7 +34,7 @@ TypeScript 7 uses different compiler objects.
 | exclude                        | string[]       | String globs to ignore and not generate docgen information for. (Great for ignoring large icon libraries)                                           | `["**/*.stories.tsx"]` |
 | include                        | string[]       | String globs that select files for docgen information.                                                                                              | `["**/*.tsx"]` |
 | fileSystemCache                | boolean/object | **Deprecated.** Persistent file-system cache. Remove this option or set it to `false`; existing boolean/object configurations still work.            | `false`         |
-| docgenMode                     | `"legacy"`, `"project-service"`, or `"native"` | Selects the TypeScript project runtime. ProjectService is the recommended stable opt-in. Native mode is experimental and requires TypeScript 7.1.                                    | `"legacy"`      |
+| docgenMode                     | `"legacy"`, `"project-service"`, or `"native"` | Selects the TypeScript project runtime. ProjectService is the recommended stable opt-in. Native mode requires TypeScript 7.1 or newer in the 7.x line.                                    | Automatic         |
 | EXPERIMENTAL_useWatchProgram   | boolean        | **Deprecated.** Enables the legacy WatchProgram runtime. Migrate to `docgenMode: "project-service"`.                                 | `false`         |
 | EXPERIMENTAL_useProjectService | boolean        | **Deprecated.** Enables ProjectService. Migrate to `docgenMode: "project-service"`.                                                  | `false`         |
 
@@ -126,8 +126,17 @@ missing external-file limitation described above.
 
 ### Runtime selection and migration
 
-Omitting `docgenMode` still uses the existing `"legacy"` builder. This release
-does not switch the default. The recommended stable opt-in is:
+Omitting `docgenMode` uses the legacy builder on TypeScript 4.3–6 and native
+docgen on stable TypeScript 7.1+ in the 7.x line, when the plugin can resolve the
+stable native compiler entry points. No Vite configuration change is needed.
+Explicit engine selections take precedence.
+
+Legacy-only options (such as `compilerOptions`, `componentNameResolver`,
+`customComponentTypes`, a callback `propFilter`, or an enabled `fileSystemCache`)
+keep the legacy path. If you use those with TypeScript 7, keep a TypeScript 6 peer
+for docgen or migrate the options before using native mode.
+
+On TypeScript 4.3–6, the recommended stable opt-in for faster imported-type HMR is:
 
 ```ts
 reactDocgenTypescript({
@@ -153,7 +162,7 @@ plugin instance. When both old flags are set, ProjectService retains its
 existing precedence. Do not combine `docgenMode` with either experimental
 option; that is a configuration error naming the conflicting options.
 
-Use the stable legacy spelling as an explicit rollback:
+On TypeScript 4.3–6, use the legacy spelling to select the builder explicitly:
 
 ```ts
 reactDocgenTypescript({
@@ -161,7 +170,7 @@ reactDocgenTypescript({
 });
 ```
 
-TypeScript 7.1 users can opt into the experimental native backend:
+TypeScript 7.1 users can also select the native backend explicitly:
 
 ```ts
 reactDocgenTypescript({
@@ -172,8 +181,7 @@ reactDocgenTypescript({
 Native mode uses TypeScript's `typescript/sync` API directly and does
 not load `react-docgen-typescript`. It currently targets function components,
 including `forwardRef` and default exports. Stable TypeScript 7.1.2 is covered
-by the packed-consumer CI lane. Native mode is still experimental and is not
-the default.
+by the packed-consumer CI lane.
 
 ### File selection
 
@@ -205,7 +213,7 @@ Legacy and ProjectService modes support TypeScript `>=4.3 <7`. TypeScript 7 no
 longer exports the legacy compiler API from the package root, so those modes
 produce an early compatibility error when TypeScript 7 is installed.
 
-Experimental native mode supports stable TypeScript 7.1 through
+Native mode supports stable TypeScript 7.1 through
 `typescript/sync`, with a fallback to `typescript/unstable/sync` for older
 prereleases. TypeScript 7.0 is not supported because it lacks the
 program and temporary-file APIs required by this backend.
