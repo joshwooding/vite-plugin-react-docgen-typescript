@@ -81,7 +81,9 @@ interface EventUpdateEntry {
 }
 
 const cleanModuleId = (id: string) => id.split("?", 1)[0];
-const DOCGEN_QUERY_ID_FILTER = /\.[cm]?[jt]sx?\?react-docgen$/i;
+// Vite can add other parameters, e.g. import.meta.glob appends &lang.tsx.
+const DOCGEN_QUERY_ID_FILTER =
+  /^[^?#]*\.[cm]?[jt]sx?\?(?:[^#]*&)?react-docgen(?:[&#]|$)/i;
 const emptyQuery = { code: "export default [];", map: null } as const;
 const getErrorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -145,6 +147,7 @@ export function createPlugin(
   backendFactory: DocgenBackendFactory,
 ): Plugin {
   const onDemand = config.docgenActivation === "on-demand";
+  const generateOptions = getGenerateOptions(config);
   let configRoot = process.cwd();
   let storybookPreview = false;
   let fileSelection: ResolvedFileSelection | undefined;
@@ -994,6 +997,11 @@ export function createPlugin(
           "docgenActivation: on-demand does not support fileSystemCache",
         );
       }
+      if (onDemand && generateOptions.typePropName !== "type") {
+        throw new Error(
+          'docgenActivation: on-demand requires typePropName to be "type" to match DocgenQueryResult',
+        );
+      }
       const { resolveFileSelection } = await import("./utils/fileSelection");
       fileSelection = resolveFileSelection(configRoot, config);
       if (!onDemand) {
@@ -1278,7 +1286,7 @@ export function createPlugin(
                   componentDocs: analysis.components,
                   filename: normalizedFileId,
                   source: src,
-                  ...getGenerateOptions(config),
+                  ...generateOptions,
                 });
           if (shouldMeasureCodeGeneration) {
             emitBenchmarkPhase({

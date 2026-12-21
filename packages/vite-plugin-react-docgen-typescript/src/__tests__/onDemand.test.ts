@@ -4,7 +4,11 @@ import path from "node:path";
 import { build, createServer, resolveConfig, type ViteDevServer } from "vite";
 import { afterEach, expect, it, vi } from "vitest";
 import reactDocgen from "../index";
-import type { InternalBenchmarkPhaseEvent, Options } from "../utils/options";
+import type {
+  InternalBenchmarkPhaseEvent,
+  Options,
+  PublicLegacyOptions,
+} from "../utils/options";
 
 const component = `import type { Shared } from "./shared";
 export function Button(props: Shared) { return <button>{props.tone}</button>; }`;
@@ -40,13 +44,11 @@ async function fixture() {
 
 afterEach(() => vi.unstubAllEnvs());
 
-function resolveOnDemandConfig(fileSystemCache: Options["fileSystemCache"]) {
+function resolvePluginConfig(options: PublicLegacyOptions) {
   return resolveConfig(
     {
       configFile: false,
-      plugins: [
-        reactDocgen({ docgenActivation: "on-demand", fileSystemCache }),
-      ],
+      plugins: [reactDocgen(options)],
     },
     "serve",
   );
@@ -54,19 +56,39 @@ function resolveOnDemandConfig(fileSystemCache: Options["fileSystemCache"]) {
 
 it.each([false, { enabled: false }])(
   "allows a disabled file system cache in on-demand mode (%j)",
-  async (cache) => {
-    await expect(resolveOnDemandConfig(cache)).resolves.toBeDefined();
+  async (fileSystemCache) => {
+    await expect(
+      resolvePluginConfig({ docgenActivation: "on-demand", fileSystemCache }),
+    ).resolves.toBeDefined();
   },
 );
 
 it.each([true, {}, { enabled: true }])(
   "rejects an enabled file system cache in on-demand mode (%j)",
-  async (cache) => {
-    await expect(resolveOnDemandConfig(cache)).rejects.toThrow(
-      "on-demand does not support fileSystemCache",
-    );
+  async (fileSystemCache) => {
+    await expect(
+      resolvePluginConfig({ docgenActivation: "on-demand", fileSystemCache }),
+    ).rejects.toThrow("on-demand does not support fileSystemCache");
   },
 );
+
+it("allows a custom typePropName only for inline metadata", async () => {
+  await expect(
+    resolvePluginConfig({ typePropName: "tsType" }),
+  ).resolves.toBeDefined();
+  await expect(
+    resolvePluginConfig({
+      docgenActivation: "on-demand",
+      typePropName: "type",
+    }),
+  ).resolves.toBeDefined();
+  await expect(
+    resolvePluginConfig({
+      docgenActivation: "on-demand",
+      typePropName: "tsType",
+    }),
+  ).rejects.toThrow('on-demand requires typePropName to be "type"');
+});
 
 it.each([
   ["local", "legacy"],
@@ -110,14 +132,14 @@ it.each([
         ? `/@fs/${path.join(source, file).replaceAll(path.sep, "/")}`
         : file;
     const phases: InternalBenchmarkPhaseEvent[] = [];
-    const options: Options = {
+    const options = {
       docgenActivation: "on-demand",
       docgenMode,
       tsconfigPath: "tsconfig.json",
       __benchmark: { onPhase: (event) => phases.push(event) },
       shouldExtractValuesFromUnion: true,
       ...(workspace ? { include: ["../ui/**/*.tsx"] } : {}),
-    };
+    } satisfies Options;
     let server: ViteDevServer | undefined;
     try {
       server = await createServer({
@@ -139,21 +161,31 @@ it.each([
         expect(res.status).toBe(200);
         return res.text();
       };
-      const runtime = await request(url("Button.tsx"));
+      const button = url("Button.tsx");
+      const runtime = await request(button);
       expect(runtime).toContain("function Button");
       expect(runtime).not.toContain("__docgenInfo");
+      expect(
+        await request(`${button}?react-docgen-extra&name=react-docgen`),
+      ).toContain("function Button");
       const added = once(server.watcher, "add");
       await writeFile(path.join(root, "other.tsx"), "export const other = 0;");
       await added;
       await request("other.tsx");
       expect(phases).toEqual([]);
 
-      const docs = await request(`${url("Button.tsx")}?react-docgen`);
+      const metadata = `${button}?react-docgen`;
+      const restored = `${metadata}&lang.tsx`;
+      const docs = await request(metadata);
       expect(docs).toContain("Original description.");
       expect(docs).toContain("primary");
       expect(docs).toContain("neutral");
       expect(docs).not.toContain("function Button");
-      expect(await request(`${url("Button.tsx")}?react-docgen`)).toBe(docs);
+      expect(await request(metadata)).toBe(docs);
+      expect(await request(restored)).toContain("Original description.");
+      expect(await request(`${button}?v=123&react-docgen`)).toContain(
+        "Original description.",
+      );
       expect(
         phases.filter(({ phase }) => phase === "backend-analyze"),
       ).toHaveLength(1);
@@ -163,11 +195,12 @@ it.each([
         shared("Updated shared description."),
       );
       await expect
-        .poll(() => request(`${url("Button.tsx")}?react-docgen`), {
+        .poll(() => request(metadata), {
           timeout: 5000,
         })
         .toContain("Updated shared description.");
-      expect(await request(url("Button.tsx"))).toBe(runtime);
+      expect(await request(restored)).toContain("Updated shared description.");
+      expect(await request(button)).toBe(runtime);
       expect(
         phases.filter(({ phase }) => phase === "backend-analyze"),
       ).toHaveLength(2);
@@ -179,44 +212,55 @@ it.each([
   15000,
 );
 
-it("does not initialize in production without a query and builds explicitly imported metadata", async () => {
-  const root = await fixture();
-  const phases: InternalBenchmarkPhaseEvent[] = [];
-  const buildApp = () => {
-    const options: Options = {
-      docgenActivation: "on-demand",
-      tsconfigPath: "tsconfig.json",
-      __benchmark: { onPhase: (event) => phases.push(event) },
+it.each([
+  ["direct import", `import docs from "./Button?react-docgen";`],
+  [
+    "glob with restored extension",
+    `const docs = import.meta.glob("./*.tsx", { query: "?react-docgen", import: "default", eager: true });`,
+  ],
+])(
+  "only initializes in production for metadata queries (%s)",
+  async (_, entry) => {
+    const root = await fixture();
+    const phases: InternalBenchmarkPhaseEvent[] = [];
+    const buildApp = () => {
+      const options = {
+        docgenActivation: "on-demand",
+        tsconfigPath: "tsconfig.json",
+        __benchmark: { onPhase: (event) => phases.push(event) },
+      } satisfies Options;
+      return build({
+        configFile: false,
+        logLevel: "silent",
+        experimental: { importGlobRestoreExtension: true },
+        root,
+        plugins: [reactDocgen(options)],
+        build: { write: false },
+      });
     };
-    return build({
-      configFile: false,
-      logLevel: "silent",
-      root,
-      plugins: [reactDocgen(options)],
-      build: { write: false },
-    });
-  };
-  try {
-    await buildApp();
-    expect(phases).toEqual([]);
-    await writeFile(
-      path.join(root, "entry.ts"),
-      `import docs from "./Button?react-docgen"; window.docs = docs;`,
-    );
-    const result = [await buildApp()].flat();
-    const output = result.flatMap((entry) =>
-      "output" in entry ? entry.output : [],
-    );
-    expect(
-      output.some(
-        (chunk) =>
-          "code" in chunk && chunk.code.includes("Original description."),
-      ),
-    ).toBe(true);
-    expect(
-      phases.filter(({ phase }) => phase === "backend-initialize"),
-    ).toHaveLength(1);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-}, 15000);
+    try {
+      await buildApp();
+      expect(phases).toEqual([]);
+      await writeFile(
+        path.join(root, "entry.ts"),
+        `${entry} window.docs = docs;`,
+      );
+      const result = [await buildApp()].flat();
+      const output = result.flatMap((entry) =>
+        "output" in entry ? entry.output : [],
+      );
+      expect(
+        output.some(
+          (chunk) =>
+            "code" in chunk && chunk.code.includes("Original description."),
+        ),
+      ).toBe(true);
+      expect(
+        phases.filter(({ phase }) => phase === "backend-initialize"),
+      ).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  15000,
+);

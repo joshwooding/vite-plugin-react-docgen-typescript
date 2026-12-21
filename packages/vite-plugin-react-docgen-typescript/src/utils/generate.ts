@@ -125,7 +125,7 @@ export function generateDocgenQueryModule(options: GeneratorOptions): {
   map: null;
 } {
   const docs = options.componentDocs.map((component) =>
-    serializeComponentDoc(component, { ...options, typePropName: "type" }),
+    serializeComponentDoc(component, options),
   );
   // JSON.parse preserves special own property names such as "__proto__".
   return {

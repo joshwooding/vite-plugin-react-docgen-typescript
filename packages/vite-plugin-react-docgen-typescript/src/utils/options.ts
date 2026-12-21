@@ -29,7 +29,8 @@ interface LoaderOptions {
   setDisplayName?: boolean;
 
   /**
-   * Specify the name of the property for docgen info prop type.
+   * Name of the prop type field in inline metadata. On-demand queries
+   * require "type" to match DocgenQueryResult.
    *
    * @default "type"
    */

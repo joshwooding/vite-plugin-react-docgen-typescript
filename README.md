@@ -30,7 +30,7 @@ TypeScript 7 uses different compiler objects.
 | tsconfigPath                   | string         | Specify the location of the `tsconfig.json` to use.                                                                                                 | `null`          |
 | compilerOptions                | object         | Specify compiler options. Cannot be used with `tsconfigPath`                                                                                        | `null`          |
 | setDisplayName                 | boolean        | Set the components' display name. If you want to set display names yourself or are using another plugin to do this, you should disable this option. | `true`          |
-| typePropName                   | string         | Specify the name of the property for docgen info prop type.                                                                                         | `type`          |
+| typePropName                   | string         | Name of the prop type field in inline metadata. On-demand queries require `type`.                                                                   | `type`          |
 | exclude                        | string[]       | String globs to ignore and not generate docgen information for. (Great for ignoring large icon libraries)                                           | `["**/*.stories.tsx"]` |
 | include                        | string[]       | String globs that select files for docgen information.                                                                                              | `["**/*.tsx"]` |
 | fileSystemCache                | boolean/object | **Deprecated.** Persistent file-system cache. Remove this option or set it to `false`; existing boolean/object configurations still work.            | `false`         |
@@ -345,6 +345,10 @@ const { default: components } = await import("./Button.tsx?react-docgen");
 ```
 
 The query exports an array of component descriptions and props for that module.
+Each prop uses the `type` field declared by `DocgenQueryResult`. In on-demand
+mode, omit `typePropName` or set it to `"type"`. Other values cause a Vite
+configuration error.
+
 Regular imports are unchanged, and projects that never request a metadata
 module do not initialize the docgen compiler. Dynamic imports defer extraction
 in the dev server. Production builds resolve any imports reachable from the
