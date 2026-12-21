@@ -988,7 +988,8 @@ export function createPlugin(
         resolvedConfig?.plugins?.some(
           ({ name }) => name === "storybook:strip-hmr-boundary-plugin",
         ) ?? false;
-      if (onDemand && config.fileSystemCache) {
+      const resolvedCache = resolveFileSystemCacheOptions(config, configRoot);
+      if (onDemand && resolvedCache.enabled) {
         throw new Error(
           "docgenActivation: on-demand does not support fileSystemCache",
         );
@@ -998,7 +999,6 @@ export function createPlugin(
       if (!onDemand) {
         selectionFingerprint = createFileSelectionFingerprint(fileSelection);
         backendDescriptor = backendFactory.describe({ rootDir: configRoot });
-        const resolvedCache = resolveFileSystemCacheOptions(config, configRoot);
         fileSystemCacheDirectory = resolvedCache.enabled
           ? path.join(
               resolvedCache.directory,

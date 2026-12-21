@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { build, createServer, type ViteDevServer } from "vite";
+import { build, createServer, resolveConfig, type ViteDevServer } from "vite";
 import { afterEach, expect, it, vi } from "vitest";
 import reactDocgen from "../index";
 import type { InternalBenchmarkPhaseEvent, Options } from "../utils/options";
@@ -39,6 +39,34 @@ async function fixture() {
 }
 
 afterEach(() => vi.unstubAllEnvs());
+
+function resolveOnDemandConfig(fileSystemCache: Options["fileSystemCache"]) {
+  return resolveConfig(
+    {
+      configFile: false,
+      plugins: [
+        reactDocgen({ docgenActivation: "on-demand", fileSystemCache }),
+      ],
+    },
+    "serve",
+  );
+}
+
+it.each([false, { enabled: false }])(
+  "allows a disabled file system cache in on-demand mode (%j)",
+  async (cache) => {
+    await expect(resolveOnDemandConfig(cache)).resolves.toBeDefined();
+  },
+);
+
+it.each([true, {}, { enabled: true }])(
+  "rejects an enabled file system cache in on-demand mode (%j)",
+  async (cache) => {
+    await expect(resolveOnDemandConfig(cache)).rejects.toThrow(
+      "on-demand does not support fileSystemCache",
+    );
+  },
+);
 
 it.each([
   ["local", "legacy"],
