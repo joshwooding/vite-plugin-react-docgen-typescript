@@ -34,7 +34,10 @@ import {
   writeFileSystemTransformCache,
 } from "./utils/cache";
 import type { ResolvedFileSelection } from "./utils/fileSelection";
-import { generateDocgenCodeBlock } from "./utils/generate";
+import {
+  generateDocgenCodeBlock,
+  generateDocgenQueryModule,
+} from "./utils/generate";
 import {
   getGenerateOptions,
   type InternalBenchmarkAnalysisEvent,
@@ -78,6 +81,10 @@ interface EventUpdateEntry {
 }
 
 const cleanModuleId = (id: string) => id.split("?", 1)[0];
+// Vite can add other parameters, e.g. import.meta.glob appends &lang.tsx.
+const DOCGEN_QUERY_ID_FILTER =
+  /^[^?#]*\.[cm]?[jt]sx?\?(?:[^#]*&)?react-docgen(?:[&#]|$)/i;
+const emptyQuery = { code: "export default [];", map: null } as const;
 const getErrorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 const hasOwnOption = (options: Options, key: keyof Options): boolean =>
@@ -139,6 +146,8 @@ export function createPlugin(
   config: Options,
   backendFactory: DocgenBackendFactory,
 ): Plugin {
+  const onDemand = config.docgenActivation === "on-demand";
+  const generateOptions = getGenerateOptions(config);
   let configRoot = process.cwd();
   let storybookPreview = false;
   let fileSelection: ResolvedFileSelection | undefined;
@@ -357,8 +366,9 @@ export function createPlugin(
         moduleGraph.getModulesByFile(normalizePath(transformedFile));
       if (!affectedModules) continue;
       for (const module of affectedModules) {
+        if (onDemand && !DOCGEN_QUERY_ID_FILTER.test(module.id ?? "")) continue;
         modules.add(module);
-        if (storybookPreview) storybookRoots.push(module);
+        if (storybookPreview && !onDemand) storybookRoots.push(module);
       }
     }
 
@@ -779,7 +789,7 @@ export function createPlugin(
     if (!isConfigChange) {
       deleteCachedTransforms({ warn }, affectedFiles);
     }
-    await prepareAffectedAnalyses(activeBackend, affectedFiles);
+    if (!onDemand) await prepareAffectedAnalyses(activeBackend, affectedFiles);
     return {
       affectedFiles,
       handled: true,
@@ -804,6 +814,13 @@ export function createPlugin(
   ) => {
     if (isTearingDown || didDispose) {
       return Promise.reject(new Error("Docgen plugin is shutting down"));
+    }
+    if (onDemand && !backendPromise) {
+      return Promise.resolve({
+        affectedFiles: new Set<Filepath>(),
+        handled: false,
+        invalidatesLegacyModules: false,
+      });
     }
     if (input.read) {
       const existing = eventUpdatesByRead.get(input.read);
@@ -974,21 +991,33 @@ export function createPlugin(
         resolvedConfig?.plugins?.some(
           ({ name }) => name === "storybook:strip-hmr-boundary-plugin",
         ) ?? false;
+      const resolvedCache = resolveFileSystemCacheOptions(config, configRoot);
+      if (onDemand && resolvedCache.enabled) {
+        throw new Error(
+          "docgenActivation: on-demand does not support fileSystemCache",
+        );
+      }
+      if (onDemand && generateOptions.typePropName !== "type") {
+        throw new Error(
+          'docgenActivation: on-demand requires typePropName to be "type" to match DocgenQueryResult',
+        );
+      }
       const { resolveFileSelection } = await import("./utils/fileSelection");
       fileSelection = resolveFileSelection(configRoot, config);
-      selectionFingerprint = createFileSelectionFingerprint(fileSelection);
-      backendDescriptor = backendFactory.describe({ rootDir: configRoot });
-      const resolvedCache = resolveFileSystemCacheOptions(config, configRoot);
-      fileSystemCacheDirectory = resolvedCache.enabled
-        ? path.join(
-            resolvedCache.directory,
-            createFileSystemCacheNamespace(
-              config,
-              configRoot,
-              backendDescriptor.cacheFingerprint,
-            ),
-          )
-        : null;
+      if (!onDemand) {
+        selectionFingerprint = createFileSelectionFingerprint(fileSelection);
+        backendDescriptor = backendFactory.describe({ rootDir: configRoot });
+        fileSystemCacheDirectory = resolvedCache.enabled
+          ? path.join(
+              resolvedCache.directory,
+              createFileSystemCacheNamespace(
+                config,
+                configRoot,
+                backendDescriptor.cacheFingerprint,
+              ),
+            )
+          : null;
+      }
 
       if (config.tsconfigPath) {
         const absoluteTsconfigPath = path.isAbsolute(config.tsconfigPath)
@@ -1001,7 +1030,11 @@ export function createPlugin(
         }
       }
 
-      if (resolvedConfig?.command === "build" && fileSelection.hasIncludes) {
+      if (
+        !onDemand &&
+        resolvedConfig?.command === "build" &&
+        fileSelection.hasIncludes
+      ) {
         await initializeBackend();
       }
     },
@@ -1041,10 +1074,15 @@ export function createPlugin(
       server.watcher.on("unlink", legacyUnlinkHandler);
     },
     transform: {
-      filter: { id: TRANSFORM_HOOK_ID_FILTER },
+      filter: {
+        id: onDemand ? DOCGEN_QUERY_ID_FILTER : TRANSFORM_HOOK_ID_FILTER,
+      },
       async handler(src, id) {
+        if (onDemand && !DOCGEN_QUERY_ID_FILTER.test(id)) return;
         const normalizedFileId = normalizeBoundaryPath(cleanModuleId(id));
-        if (!fileSelection?.matchesDocgenFile(normalizedFileId)) return;
+        if (!fileSelection?.matchesDocgenFile(normalizedFileId)) {
+          return onDemand ? emptyQuery : undefined;
+        }
 
         const memoryCachedTransform = transformCache.get(normalizedFileId);
         if (
@@ -1113,7 +1151,7 @@ export function createPlugin(
               ? `Skipping docgen for "${normalizedFileId}" because it matches the plugin patterns but is not a member of the configured TypeScript project.`
               : `Skipping docgen for "${normalizedFileId}" because it matches the plugin patterns but is not a member of the active TypeScript project.`,
           );
-          return src;
+          return onDemand ? emptyQuery : src;
         }
 
         let analysisRevision = revision;
@@ -1216,15 +1254,16 @@ export function createPlugin(
           ...unresolvedDependencies,
         ]);
         if (analysis.status === "error") {
-          warnOnce(
-            this,
-            `${normalizedFileId}:${analysis.error.message}`,
-            `Failed to generate docgen for "${normalizedFileId}": ${analysis.error.message}`,
-          );
           trackModuleDependencies(
             normalizedFileId,
             analysis.dependencies,
             unresolvedDependencies,
+          );
+          if (onDemand) throw new Error(analysis.error.message);
+          warnOnce(
+            this,
+            `${normalizedFileId}:${analysis.error.message}`,
+            `Failed to generate docgen for "${normalizedFileId}": ${analysis.error.message}`,
           );
           return src;
         }
@@ -1238,12 +1277,16 @@ export function createPlugin(
         try {
           result =
             analysis.components.length === 0
-              ? null
-              : generateDocgenCodeBlock({
+              ? onDemand
+                ? emptyQuery
+                : null
+              : (onDemand
+                  ? generateDocgenQueryModule
+                  : generateDocgenCodeBlock)({
                   componentDocs: analysis.components,
                   filename: normalizedFileId,
                   source: src,
-                  ...getGenerateOptions(config),
+                  ...generateOptions,
                 });
           if (shouldMeasureCodeGeneration) {
             emitBenchmarkPhase({

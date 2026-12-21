@@ -30,7 +30,7 @@ TypeScript 7 uses different compiler objects.
 | tsconfigPath                   | string         | Specify the location of the `tsconfig.json` to use.                                                                                                 | `null`          |
 | compilerOptions                | object         | Specify compiler options. Cannot be used with `tsconfigPath`                                                                                        | `null`          |
 | setDisplayName                 | boolean        | Set the components' display name. If you want to set display names yourself or are using another plugin to do this, you should disable this option. | `true`          |
-| typePropName                   | string         | Specify the name of the property for docgen info prop type.                                                                                         | `type`          |
+| typePropName                   | string         | Name of the prop type field in inline metadata. On-demand queries require `type`.                                                                   | `type`          |
 | exclude                        | string[]       | String globs to ignore and not generate docgen information for. (Great for ignoring large icon libraries)                                           | `["**/*.stories.tsx"]` |
 | include                        | string[]       | String globs that select files for docgen information.                                                                                              | `["**/*.tsx"]` |
 | fileSystemCache                | boolean/object | **Deprecated.** Persistent file-system cache. Remove this option or set it to `false`; existing boolean/object configurations still work.            | `false`         |
@@ -333,3 +333,48 @@ a manual refresh, while still saving the timing report. In-place updates and
 automatic preview reloads are reported separately. Timing variation does not
 fail CI. It covers the Vite bridge used here,
 not Storybook 11's default server docgen.
+
+### Opt-in: request metadata separately
+
+Use `docgenActivation: "on-demand"` for Vite consumers that load metadata
+explicitly rather than reading `Component.__docgenInfo`:
+
+```ts
+// vite.config.ts
+reactDocgenTypescript({
+  docgenActivation: "on-demand",
+  tsconfigPath: "./tsconfig.json",
+});
+```
+
+```ts
+// Load props only when the documentation panel is opened.
+const { default: components } = await import("./Button.tsx?react-docgen");
+```
+
+The query exports an array of component descriptions and props for that module.
+Each prop uses the `type` field declared by `DocgenQueryResult`. In on-demand
+mode, omit `typePropName` or set it to `"type"`. Other values cause a Vite
+configuration error.
+
+Regular imports are unchanged, and projects that never request a metadata
+module do not initialize the docgen compiler. Dynamic imports defer extraction
+in the dev server. Production builds resolve any imports reachable from the
+entry points as part of the build, even when those imports are dynamic. No
+precompute step or disk cache is needed.
+
+The existing file-selection and TypeScript project boundaries apply. For a
+referenced workspace package, include the package’s files and configure the
+TypeScript project that references it. Use the existing inline mode for
+consumers that depend on `__docgenInfo`; this option is not a drop-in
+replacement for Storybook 11’s server docgen provider.
+
+For TypeScript, put this in a project declaration file (for example
+`vite-env.d.ts`), without top-level imports or exports:
+
+```ts
+declare module "*?react-docgen" {
+  const docs: import("@joshwooding/vite-plugin-react-docgen-typescript").DocgenQueryResult;
+  export default docs;
+}
+```
