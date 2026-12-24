@@ -21,7 +21,7 @@ describe("TypeScript compatibility", () => {
     ["4.3", typescript43],
     ["6", typescript],
   ] as const)(
-    "analyzes and updates ordinary imported props with the real TypeScript %s backend",
+    "refreshes imported props and reuses unchanged declarations on TypeScript %s",
     async (_version, compilerModule) => {
       const root = mkdtempSync(path.join(tmpdir(), "vite-rdt-typescript43-"));
       const componentFile = path.join(root, "Component.tsx");
@@ -85,9 +85,14 @@ export const Component = (_props: Props & AmbientProps & AmbientLib.Props): JSX.
       const compiler = await loadTypescript(() =>
         Promise.resolve(compilerModule),
       );
+      const observed = { ...compiler };
+      const build = vi.spyOn(
+        observed,
+        "createSemanticDiagnosticsBuilderProgram",
+      );
       const load = vi
         .spyOn(typescriptCompatibility, "loadTypescript")
-        .mockResolvedValue(compiler);
+        .mockResolvedValue(observed);
       const options: Options = {
         tsconfigPath: path.join(root, "tsconfig.json"),
       };
@@ -97,19 +102,25 @@ export const Component = (_props: Props & AmbientProps & AmbientLib.Props): JSX.
       });
       try {
         expect(compiler.version).toBe(compilerModule.version);
-        for (const revision of [0, 1]) {
+        const ambientFile = path.join(root, "ambient-global.d.ts");
+        const declarations = [];
+        for (const revision of [0, 1, 2]) {
           if (revision > 0) {
-            const props = propsSource(revision);
-            writeFileSync(propsFile, props);
+            const fileName = revision === 1 ? propsFile : ambientFile;
+            const updated =
+              revision === 1
+                ? propsSource(1)
+                : "interface AmbientProps { extra: false; }";
+            writeFileSync(fileName, updated);
             expect(
               (
                 await backend.update({
                   affectedComponentFiles: [componentFile],
                   change: {
-                    fileName: propsFile,
+                    fileName,
                     kind: "change",
                     revision,
-                    source: props,
+                    source: updated,
                   },
                 })
               ).status,
@@ -122,13 +133,19 @@ export const Component = (_props: Props & AmbientProps & AmbientLib.Props): JSX.
           });
           expect(result.status).toBe("ok");
           if (result.status !== "ok") throw new Error(result.error.message);
+          const builder = build.mock.results.at(-1);
+          if (builder?.type !== "return") throw new Error("Expected a builder");
+          const declaration = builder.value.getSourceFile(ambientFile);
+          expect(declaration).toBeDefined();
+          declarations.push(declaration);
+          const tone = revision === 0 ? 0 : 1;
           expect(result.components[0]?.props.tone).toMatchObject({
-            description: `Tone ${revision}.`,
-            type: { name: `"tone-${revision}"` },
+            description: `Tone ${tone}.`,
+            type: { name: `"tone-${tone}"` },
           });
           expect(result.components[0]?.props.extra).toMatchObject({
             required: true,
-            type: { name: "true" },
+            type: { name: revision === 2 ? "false" : "true" },
           });
           expect(result.components[0]?.props.umd).toMatchObject({
             required: true,
@@ -143,9 +160,12 @@ export const Component = (_props: Props & AmbientProps & AmbientLib.Props): JSX.
           );
           expect(result.unresolvedDependencies).toEqual([]);
         }
-        expect(load).toHaveBeenCalled();
+        // Check actual parse-tree reuse without relying on machine timings.
+        expect(declarations[1] === declarations[0]).toBe(true);
+        expect(declarations[2] === declarations[1]).toBe(false);
       } finally {
         await backend.dispose();
+        build.mockRestore();
         load.mockRestore();
         rmSync(root, { force: true, recursive: true });
       }

@@ -296,6 +296,22 @@ const resolveTypescriptProject = async (
   };
 };
 
+// Reusing syntax trees can also reuse stale resolutions when package entries
+// change. For single projects, only reuse declarations without module or type
+// lookups. Fall back to parsing if TypeScript omits either internal list.
+const isSelfContainedDeclaration = (file: SourceFile) => {
+  const { imports, moduleAugmentations } = file as SourceFile & {
+    imports?: readonly Node[];
+    moduleAugmentations?: readonly Node[];
+  };
+  return (
+    file.isDeclarationFile &&
+    imports?.length === 0 &&
+    moduleAugmentations?.length === 0 &&
+    file.typeReferenceDirectives.length === 0
+  );
+};
+
 const createProgram = async (
   project: CompilerProject,
   ts: typeof import("typescript"),
@@ -313,25 +329,33 @@ const createProgram = async (
     Object.assign(host, { useSourceOfProjectReferenceRedirect: () => true });
   }
   const getSourceFile = host.getSourceFile;
-  // Keep a separate checker per project, but let TypeScript share compatible
-  // declaration files (notably lib.dom and React) across this set of builds.
-  if (declarations) {
+  // Reuse parsed declarations across edits even for a single project.
+  // Only builds with multiple projects need a shared document registry.
+  if (oldProgram || declarations) {
     host.getSourceFile = (file, options, onError, fresh) => {
       if (fresh || !/\.d\.[cm]?ts$/i.test(file)) {
         return getSourceFile(file, options, onError, fresh);
       }
+      const previous = oldProgram?.getSourceFile(file);
+      // Preserve the existing shared registry path for project references.
+      if (
+        !declarations &&
+        (!previous || !isSelfContainedDeclaration(previous))
+      ) {
+        return getSourceFile(file, options, onError, fresh);
+      }
       const text = host.readFile(file);
       if (text === undefined) return undefined;
-      // Builders survive source edits within the same configuration. Keep
-      // their existing declaration trees when both text and module format match.
-      const previous = oldProgram?.getSourceFile(file);
       if (
         previous?.text === text &&
+        // TypeScript must create its own redirects for duplicate packages.
+        !("redirectInfo" in previous) &&
         (typeof options === "number" ||
           options.impliedNodeFormat === previous.impliedNodeFormat)
       ) {
         return previous;
       }
+      if (!declarations) return getSourceFile(file, options, onError, fresh);
       return declarations.acquireDocument(
         file,
         project.compilerOptions,
