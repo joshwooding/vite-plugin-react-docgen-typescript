@@ -59,6 +59,25 @@ const runTransform = async (
     : hook?.handler.call(context, source, fileName);
 };
 
+const updateFile = async (plugin: Plugin, file: string, source: string) => {
+  writeFileSync(file, source);
+  if (typeof plugin.hotUpdate !== "function")
+    throw new Error("Expected hotUpdate");
+  await plugin.hotUpdate.call(
+    {
+      environment: { moduleGraph: { getModulesByFile: () => undefined } },
+      warn: vi.fn(),
+    } as never,
+    {
+      file,
+      modules: [],
+      read: () => source,
+      timestamp: 1,
+      type: "update",
+    } as never,
+  );
+};
+
 const closePlugin = async (plugin: Plugin) => {
   const hook = plugin.closeBundle;
 
@@ -85,6 +104,16 @@ const expectGeneratedDocgen = (result: unknown) => {
   expect(result).toBeTypeOf("object");
   expect((result as { code: string }).code).toContain(".__docgenInfo");
   return (result as { code: string }).code;
+};
+
+const projectOptions = {
+  composite: true,
+  jsx: "preserve",
+  module: "ESNext",
+  moduleResolution: "Bundler",
+  outDir: "./dist",
+  skipLibCheck: true,
+  types: [],
 };
 
 const componentSource = `declare namespace JSX {
@@ -367,6 +396,119 @@ describe("file-selection contract", () => {
     ["default", {}],
     ["watch", { EXPERIMENTAL_useWatchProgram: true }],
   ] as const)(
+    "resolves a referenced package's internal aliases before and after a solution build in %s mode",
+    async (_, options) => {
+      const root = createTemporaryDirectory();
+      const config = path.join(root, "tsconfig.json");
+      const component = path.join(root, "ui/Button.tsx");
+      const tokens = path.join(root, "core/tokens.ts");
+      const source =
+        'import type { Props } from "../core"; export const Button = (_: Props) => null;';
+      mkdirSync(path.join(root, "core"));
+      mkdirSync(path.join(root, "ui"));
+      writeFileSync(
+        config,
+        JSON.stringify({ files: [], references: [{ path: "./ui" }] }),
+      );
+      writeFileSync(
+        path.join(root, "ui/tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: projectOptions,
+          references: [{ path: "../core" }],
+        }),
+      );
+      writeFileSync(
+        path.join(root, "core/tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            ...projectOptions,
+            paths: { "@internal/*": ["./*"] },
+          },
+        }),
+      );
+      writeFileSync(component, source);
+      writeFileSync(tokens, 'export const theme = { label: "ok" };');
+      writeFileSync(
+        path.join(root, "core/index.ts"),
+        'import { theme } from "@internal/tokens"; export const config = theme; export type Props = typeof config;',
+      );
+      const start = async () => {
+        const plugin = await createPlugin(options);
+        await runConfigResolved(plugin, root);
+        expect(
+          expectGeneratedDocgen(await runTransform(plugin, source, component)),
+        ).toContain('"label":{');
+        return plugin;
+      };
+      await closePlugin(await start());
+      const { default: ts } = await import("typescript");
+      const host = ts.createSolutionBuilderHost(ts.sys);
+      expect(ts.createSolutionBuilder(host, [config], {}).build()).toBe(
+        ts.ExitStatus.Success,
+      );
+      const plugin = await start();
+      // Emitted declarations still describe "label". Edits must follow source.
+      await updateFile(
+        plugin,
+        tokens,
+        'export const theme = { caption: "new" };',
+      );
+      const code = expectGeneratedDocgen(
+        await runTransform(plugin, source, component),
+      );
+      expect(code).toContain('"caption":{');
+      expect(code).not.toContain('"label":{');
+    },
+    20_000,
+  );
+
+  it("prefers a nested referenced project over its parent in both reference orders", async () => {
+    const root = createTemporaryDirectory();
+    const component = path.join(root, "pkg/ui/Button.tsx");
+    const source =
+      'import type { Props } from "@ui/props"; export const Button = (_: Props) => null;';
+    mkdirSync(path.dirname(component), { recursive: true });
+    writeFileSync(component, source);
+    writeFileSync(
+      path.join(root, "pkg/ui/props.ts"),
+      "export interface Props { label: string }",
+    );
+    writeFileSync(
+      path.join(root, "pkg/ui/tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: { ...projectOptions, paths: { "@ui/*": ["./*"] } },
+      }),
+    );
+    writeFileSync(
+      path.join(root, "pkg/tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: projectOptions,
+        include: ["**/*"],
+        references: [{ path: "./ui" }],
+      }),
+    );
+    const parent = { path: "./pkg" };
+    const child = { path: "./pkg/ui" };
+    for (const references of [
+      [parent, child],
+      [child, parent],
+    ]) {
+      writeFileSync(
+        path.join(root, "tsconfig.json"),
+        JSON.stringify({ files: [], references }),
+      );
+      const plugin = await createPlugin();
+      await runConfigResolved(plugin, root);
+      expect(
+        expectGeneratedDocgen(await runTransform(plugin, source, component)),
+      ).toContain('"label":{');
+    }
+  });
+
+  it.each([
+    ["default", {}],
+    ["watch", { EXPERIMENTAL_useWatchProgram: true }],
+  ] as const)(
     "uses each referenced project's own aliases even with a broad parent include in %s mode",
     async (_, options) => {
       const root = createTemporaryDirectory();
@@ -424,22 +566,10 @@ describe("file-selection contract", () => {
       expect(other).toContain('"second":{');
       expect(await transform("first")).toContain('"first":{');
       const file = path.join(root, "first/src/props.d.ts");
-      const updated = "export interface Props { updated: boolean }";
-      writeFileSync(file, updated);
-      if (typeof plugin.hotUpdate !== "function")
-        throw new Error("Expected hotUpdate");
-      await plugin.hotUpdate.call(
-        {
-          environment: { moduleGraph: { getModulesByFile: () => undefined } },
-          warn: vi.fn(),
-        } as never,
-        {
-          file,
-          modules: [],
-          read: () => updated,
-          timestamp: 1,
-          type: "update",
-        } as never,
+      await updateFile(
+        plugin,
+        file,
+        "export interface Props { updated: boolean }",
       );
       expect(await transform("first")).toContain('"updated":{');
       expect(await transform("second")).toBe(other);

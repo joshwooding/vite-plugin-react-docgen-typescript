@@ -567,7 +567,9 @@ export const Dependent = ({ tone }: ImportedProps): JSX.Element =>
           [1, "contrast"],
           [2, "emphasis"],
         ] as const) {
-          const source = `export interface ImportedProps {
+          // The watch compiler strips a UTF-8 BOM from its SourceFile text.
+          const bom = revision === 2 ? "\uFEFF" : "";
+          const source = `${bom}export interface ImportedProps {
   /** ${member} tone. */
   tone: "base" | "quiet" | "${member}";
 }

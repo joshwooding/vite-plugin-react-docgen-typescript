@@ -47,6 +47,8 @@ export interface DocgenMethod {
 export interface DocgenComponent {
   readonly description: string;
   readonly displayName: string;
+  /** Prefer the component's actual name when a runtime assignment can change it. */
+  readonly useRuntimeDisplayName?: boolean;
   readonly filePath: string;
   readonly methods: readonly DocgenMethod[];
   readonly props: Readonly<Record<string, DocgenProp>>;

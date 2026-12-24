@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { build } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLegacyBackendFactory } from "../docgen/legacyBackend";
 import {
@@ -716,6 +717,8 @@ export const Component = (_props: Props) => null;
 Button.displayName = "Comment";
 */
 export const Button = () => null; Button.displayName = "Custom" as const;
+if (import.meta.env.DEV) Button.displayName = "DevOnly";
+{ const Button = () => null; Button.displayName = "BlockLocal"; }
 export const Other = () => null;
 function unrelated() {
   const Other = () => null;
@@ -740,6 +743,69 @@ function unrelated() {
       await backend.dispose();
     }
   });
+
+  it.for([true, false])(
+    "preserves exported names in a production build with setDisplayName=%s",
+    async (setDisplayName, { onTestFinished }) => {
+      vi.stubEnv("NODE_ENV", "production");
+      onTestFinished(() => vi.unstubAllEnvs());
+      const fixture = createFixture({
+        "Buttons.tsx": `export const Button = () => null;
+Button.displayName = "Outer";
+if (import.meta.env.DEV) Button.displayName = "DevButton";
+
+export const Link = () => null; Link.displayName = "Public";
+{
+  const Link = () => null;
+  Link.displayName = "Private";
+}
+
+export const Badge = () => null;
+Badge.displayName = import.meta.env.PROD ? "Production" : "Development";
+
+export const Icon = () => null;
+if (import.meta.env.DEV) Icon.displayName = "DevIcon";`,
+      });
+      const config: Options = { docgenMode: "native", setDisplayName };
+      const result = await build({
+        root: fixture.root,
+        configFile: false,
+        logLevel: "silent",
+        plugins: [
+          createPlugin(
+            config,
+            createNativeBackendFactory(config, nativeLoaders),
+          ),
+        ],
+        build: {
+          write: false,
+          lib: {
+            entry: path.join(fixture.root, "Buttons.tsx"),
+            formats: ["es"],
+            fileName: "buttons",
+          },
+        },
+      });
+      if (!Array.isArray(result))
+        throw new Error("Expected Vite library output");
+      const code = result[0].output[0].code;
+      const components = await import(
+        /* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`
+      );
+      for (const [name, expected] of [
+        ["Button", "Outer"],
+        ["Link", "Public"],
+        ["Badge", "Production"],
+      ]) {
+        expect(components[name].displayName).toBe(expected);
+        expect(components[name].__docgenInfo.displayName).toBe(expected);
+      }
+      expect(components.Icon.displayName).toBe(
+        setDisplayName ? "Icon" : undefined,
+      );
+      expect(components.Icon.__docgenInfo.displayName).toBe("Icon");
+    },
+  );
 
   it("merges discriminated unions without requiring variant-only props", async () => {
     const source = `type Props =
