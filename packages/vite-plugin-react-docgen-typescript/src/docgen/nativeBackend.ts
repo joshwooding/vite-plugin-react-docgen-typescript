@@ -33,7 +33,7 @@ import type {
   ResetCompletion,
 } from "./backend";
 import { toBackendErrorRecord } from "./backend";
-import { normalizeBoundaryPath, normalizeBoundaryPaths } from "./pathIdentity";
+import { normalizeBoundaryPath } from "./pathIdentity";
 import { isSupportedRuntimeTargetExpression } from "./runtimeTarget";
 import type {
   DocgenComponent,
@@ -103,6 +103,10 @@ const TYPESCRIPT_FILE_PATTERN = /\.[cm]?[jt]sx?$/;
 const NODE_MODULES_SEGMENT_PATTERN = /(?:^|[\\/])node_modules(?:[\\/]|$)/i;
 const IDENTIFIER_PATTERN = /^[$A-Z_a-z][$\w]*$/;
 const MAX_NATIVE_ANALYSIS_BATCH_SIZE = 256;
+const MIN_PROJECT_WARMUP_FILES = 8;
+const NATIVE_BATCH_SIZE = 48;
+const WIDE_PROPS_BATCH_SIZE = 16;
+const WIDE_PROPS_THRESHOLD = 64;
 
 const incrementRequestCount = (counts: Map<string, number>, method: string) => {
   counts.set(method, (counts.get(method) ?? 0) + 1);
@@ -405,16 +409,17 @@ const getLocalRuntimeTarget = ({
   project: NativeProject;
   sourceFile: NativeSourceFile;
 }): string | undefined => {
-  const sourceFileName = normalizeBoundaryPath(sourceFile.fileName);
-
   for (const declaration of [
     ...componentSymbol.declarations,
     ...exportSymbol.declarations,
   ]) {
     const node = declaration.resolve(project);
+    if (!node) continue;
+    const declarationFile = node.getSourceFile();
     if (
-      !node ||
-      normalizeBoundaryPath(node.getSourceFile().fileName) !== sourceFileName
+      declarationFile !== sourceFile &&
+      normalizeBoundaryPath(declarationFile.fileName) !==
+        normalizeBoundaryPath(sourceFile.fileName)
     ) {
       continue;
     }
@@ -1103,7 +1108,9 @@ const extractNativeComponents = function* ({
 }): NativeRequestGenerator<NativeExtractionResult> {
   const checker = project.checker;
   const compoundTypesById = new Map<number, readonly NativeType[]>();
-  const dependencies = new Set<string>([normalizeBoundaryPath(fileName)]);
+  // The analysis input is already canonical. addSymbolDependencies resolves
+  // declaration paths before inserting them into this set.
+  const dependencies = new Set<string>([fileName]);
   const propDeclarations = new Set<NativeNode>();
   const interfaces = new Set<NativeSymbol>();
   const seenDependencyTypes = new Set<number>();
@@ -1873,10 +1880,9 @@ const createNativeBackend = async (
 
       if (!result)
         throw new Error("TypeScript native analysis did not complete");
-      const dependencies = normalizeBoundaryPaths(result.dependencies);
       return {
         components: result.components,
-        dependencies,
+        dependencies: [...result.dependencies].sort(),
         project: getProjectState(),
         revision,
         status: "ok",
@@ -1904,21 +1910,62 @@ const createNativeBackend = async (
     );
     try {
       await initializeProgramState();
-      if (!api) throw new Error("No TypeScript native API is available");
-      const results: AnalyzeResult[] = [];
-      for (
-        let offset = 0;
-        offset < inputs.length;
-        offset += MAX_NATIVE_ANALYSIS_BATCH_SIZE
-      ) {
-        results.push(
-          ...(api.batch(
-            ...inputs
-              .slice(offset, offset + MAX_NATIVE_ANALYSIS_BATCH_SIZE)
-              .map((input) => createAnalysisGenerator(input)),
-          ) as readonly AnalyzeResult[]),
-        );
+      const client = api;
+      if (!client) throw new Error("No TypeScript native API is available");
+      if (inputs.length < MIN_PROJECT_WARMUP_FILES)
+        return client.batch(...inputs.map(createAnalysisGenerator));
+
+      // Generators in the same batch can all miss the cache before the first
+      // one writes to it. Finish one real input per cold project first. Keep
+      // the original scheduling when user callbacks can observe the order.
+      const canWarm =
+        !config.componentNameResolver &&
+        typeof config.propFilter !== "function";
+      const coldProjects = new Set<NativeProject>();
+      const first: number[] = [];
+      const remaining: number[] = [];
+      for (const [index, input] of inputs.entries()) {
+        const project = canWarm && projectByFile.get(input.fileName);
+        if (
+          project &&
+          !propMetadataByProject.has(project) &&
+          !coldProjects.has(project)
+        ) {
+          coldProjects.add(project);
+          first.push(index);
+        } else {
+          remaining.push(index);
+        }
       }
+
+      const results = new Array<AnalyzeResult>(inputs.length);
+      const runBatches = (indices: number[], size: number) => {
+        for (let offset = 0; offset < indices.length; offset += size) {
+          const group = indices.slice(offset, offset + size);
+          const batch = client.batch(
+            ...group.map((index) => createAnalysisGenerator(inputs[index])),
+          );
+          for (const [position, index] of group.entries()) {
+            results[index] = batch[position];
+          }
+        }
+      };
+      runBatches(first, MAX_NATIVE_ANALYSIS_BATCH_SIZE);
+      // Bound in-flight metadata for large inherited interfaces. For simple
+      // components, larger groups avoid extra round trips to the compiler.
+      const wide = [...coldProjects].some(
+        (project) =>
+          (propMetadataByProject.get(project)?.writes ?? 0) >=
+          WIDE_PROPS_THRESHOLD,
+      );
+      runBatches(
+        remaining,
+        !first.length
+          ? MAX_NATIVE_ANALYSIS_BATCH_SIZE
+          : wide
+            ? WIDE_PROPS_BATCH_SIZE
+            : NATIVE_BATCH_SIZE,
+      );
       return results;
     } catch (error) {
       const backendError = toBackendErrorRecord(error);
