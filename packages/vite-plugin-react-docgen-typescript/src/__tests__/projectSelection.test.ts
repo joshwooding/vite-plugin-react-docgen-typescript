@@ -577,6 +577,88 @@ describe("file-selection contract", () => {
     20_000,
   );
 
+  it("resolves imports again when reusing an unchanged declaration", async () => {
+    const root = createTemporaryDirectory();
+    const pkg = path.join(root, "node_modules/shared-props");
+    mkdirSync(pkg, { recursive: true });
+    const manifest = (types: string) =>
+      writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ types }));
+    for (const name of ["before", "after"]) {
+      writeFileSync(
+        path.join(pkg, `${name}.d.ts`),
+        `export interface Props { ${name}: string }`,
+      );
+    }
+    manifest("before.d.ts");
+    writeFileSync(
+      path.join(root, "props.d.ts"),
+      'export type { Props } from "shared-props";',
+    );
+    const component = path.join(root, "Button.tsx");
+    const source = `import type { Props } from "./props";
+      export const Button = (_: Props) => null;`;
+    writeFileSync(component, source);
+    writeFileSync(
+      path.join(root, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: projectOptions }),
+    );
+    const plugin = await createPlugin({ propFilter: () => true });
+    await runConfigResolved(plugin, root);
+    const transform = async (text: string) =>
+      expectGeneratedDocgen(await runTransform(plugin, text, component));
+    expect(await transform(source)).toContain('"before":{');
+    manifest("after.d.ts");
+    const edited = `${source}\n// rebuild`;
+    await updateFile(plugin, component, edited);
+    const code = await transform(edited);
+    expect(code).toContain('"after":{');
+    expect(code).not.toContain('"before":{');
+  });
+
+  it("rebuilds when TypeScript redirects duplicate package declarations", async () => {
+    const root = createTemporaryDirectory();
+    const source = `import type { Props } from "shared-props";
+      export const Button = (_: Props) => null;`;
+    for (const name of ["first", "second"]) {
+      const pkg = path.join(root, name, "node_modules/shared-props");
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(
+        path.join(pkg, "package.json"),
+        JSON.stringify({
+          name: "shared-props",
+          version: "1.0.0",
+          types: "index.d.ts",
+        }),
+      );
+      writeFileSync(
+        path.join(pkg, "index.d.ts"),
+        "export interface Props { label: string }",
+      );
+      writeFileSync(path.join(root, name, "Button.tsx"), source);
+    }
+    writeFileSync(
+      path.join(root, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: projectOptions,
+        include: ["*/Button.tsx"],
+      }),
+    );
+    const plugin = await createPlugin({ propFilter: () => true });
+    await runConfigResolved(plugin, root);
+    const component = path.join(root, "first/Button.tsx");
+    const transform = async (text: string) =>
+      expectGeneratedDocgen(await runTransform(plugin, text, component));
+    expect(await transform(source)).toContain('"label":{');
+    const edited = source.replace(
+      "_: Props",
+      "_: Props & { disabled: boolean }",
+    );
+    await updateFile(plugin, component, edited);
+    const code = await transform(edited);
+    expect(code).toContain('"label":{');
+    expect(code).toContain('"disabled":{');
+  });
+
   it("keeps nonmatching configured roots and declarations as analysis-only inputs", async () => {
     const root = createTemporaryDirectory();
     const sourceDirectory = path.join(root, "src");
