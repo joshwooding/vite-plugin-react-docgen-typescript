@@ -1,5 +1,21 @@
 # @joshwooding/vite-plugin-react-docgen-typescript
 
+## 0.9.2
+
+### Patch Changes
+
+- 5f693e4: Select native docgen automatically with a supported stable TypeScript 7 peer while preserving existing options and explicit runtime choices.
+- 07daf3d: Keep docgen up to date during Vite watch builds, skip updates with empty includes, and respect referenced TypeScript projects' compiler settings and symlinked type dependencies.
+  
+  On TypeScript 7, handle named default functions, discriminated union props, imported type aliases and inline display names. Disabling the disk cache with `{ enabled: false }` now preserves automatic native selection.
+- 8ea3c8d: Update react-docgen-typescript and tinyglobby without changing the supported Node, TypeScript, or Vite peer ranges.
+- 967b637: Preserve component props across nested TypeScript project references and keep watch updates working for files with a UTF-8 byte order mark.
+  
+  On TypeScript 7, respect runtime display names and refresh metadata after edits to imported values used in `typeof`, inherited generic arguments, wildcard re-exports and symlinked type files.
+- 6efe574: Speed up legacy docgen updates in single-project builds by reusing unchanged TypeScript declarations and refreshing their import resolutions.
+- c5b4157: Reuse prop metadata and type argument lookups within a native TypeScript snapshot, and avoid redundant file discovery for configured projects.
+- c9ead58: Refresh cached Storybook Vite Docs metadata after an imported prop type or description changes. Propagate affected story entries through Storybook’s accepted HMR boundary without manually reloading the preview.
+
 ## 0.9.1
 
 ### Patch Changes
