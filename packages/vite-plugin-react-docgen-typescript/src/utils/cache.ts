@@ -12,7 +12,7 @@ import {
   normalizeBoundaryPath,
   normalizeBoundaryPaths,
 } from "../docgen/pathIdentity";
-import type { FileSystemCacheOptions, Options } from "./options";
+import type { Options } from "./options";
 
 const DEFAULT_FILE_SYSTEM_CACHE_DIRECTORY = path.join(
   "node_modules",
@@ -81,19 +81,13 @@ const resolveTsconfigPath = (rootDir: string, tsconfigPath: string) =>
 const hashValue = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
 
-const normalizeFileSystemCacheOptions = (
+export const isFileSystemCacheEnabled = (
   fileSystemCache: Options["fileSystemCache"],
-): FileSystemCacheOptions | false => {
-  if (!fileSystemCache) {
-    return false;
-  }
-
-  if (fileSystemCache === true) {
-    return {};
-  }
-
-  return fileSystemCache;
-};
+): boolean =>
+  fileSystemCache === true ||
+  (typeof fileSystemCache === "object" &&
+    fileSystemCache !== null &&
+    fileSystemCache.enabled !== false);
 
 const serializeCacheValue = (
   value: unknown,
@@ -310,23 +304,18 @@ export function resolveFileSystemCacheOptions(
   options: Options,
   rootDir: string,
 ): ResolvedFileSystemCacheOptions {
-  const normalizedOptions = normalizeFileSystemCacheOptions(
-    options.fileSystemCache,
-  );
-
-  if (!normalizedOptions) {
-    return {
-      directory: path.resolve(rootDir, DEFAULT_FILE_SYSTEM_CACHE_DIRECTORY),
-      enabled: false,
-    };
-  }
+  const { fileSystemCache } = options;
+  const directory =
+    typeof fileSystemCache === "object"
+      ? fileSystemCache?.directory
+      : undefined;
 
   return {
     directory: path.resolve(
       rootDir,
-      normalizedOptions.directory ?? DEFAULT_FILE_SYSTEM_CACHE_DIRECTORY,
+      directory ?? DEFAULT_FILE_SYSTEM_CACHE_DIRECTORY,
     ),
-    enabled: normalizedOptions.enabled ?? true,
+    enabled: isFileSystemCacheEnabled(fileSystemCache),
   };
 }
 

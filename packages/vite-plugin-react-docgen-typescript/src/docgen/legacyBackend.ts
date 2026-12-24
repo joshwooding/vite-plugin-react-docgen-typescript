@@ -3,6 +3,7 @@ import path from "node:path";
 import type { FileParser } from "react-docgen-typescript";
 import type {
   CompilerOptions,
+  DocumentRegistry,
   ModuleResolutionCache,
   Node,
   Program,
@@ -56,15 +57,20 @@ type ProjectServiceOpenFileState = {
   source: string;
 };
 
-interface TypescriptProject {
+interface CompilerProject {
   compilerOptions: CompilerOptions;
+  rootFiles: string[];
+  watchOptions?: WatchOptions;
+}
+
+interface TypescriptProject extends CompilerProject {
   configFiles: string[];
   docgenFiles: string[];
   projectFiles: string[];
   projectName: string;
-  rootFiles: string[];
+  owners: Set<CompilerProject>;
+  roots: Map<string, { owner: CompilerProject; fileName: string }>;
   tsconfigPath?: string;
-  watchOptions?: WatchOptions;
 }
 
 const MAX_OPEN_PROJECT_SERVICE_FILES = 64;
@@ -163,26 +169,16 @@ const resolveProjectFilesFromParsedConfig = (
   parsedConfig: import("typescript").ParsedCommandLine,
 ) => parsedConfig.fileNames.map((fileName) => path.resolve(fileName));
 
-const resolveProjectConfigFiles = (
-  tsconfigPath: string | undefined,
-  referencedConfigFiles: readonly string[],
-) =>
-  tsconfigPath
-    ? [
-        ...new Set([path.resolve(tsconfigPath), ...referencedConfigFiles]),
-      ].sort()
-    : [];
-
 const resolveReferencedProjectMetadata = (
   typescriptModule: typeof import("typescript"),
   getTSConfigFile: (
     typescriptModule: typeof import("typescript"),
     tsconfigPath: string,
   ) => import("typescript").ParsedCommandLine,
+  defaults: CompilerOptions,
   projectReferences?: readonly ProjectReference[],
 ) => {
-  const referencedConfigFiles = new Set<string>();
-  const referencedProjectFiles = new Set<string>();
+  const references = new Map<string, CompilerProject>();
   const pendingProjectReferences = [...(projectReferences ?? [])];
 
   while (pendingProjectReferences.length > 0) {
@@ -196,30 +192,27 @@ const resolveReferencedProjectMetadata = (
       typescriptModule.resolveProjectReferencePath(projectReference),
     );
 
-    if (referencedConfigFiles.has(referencedConfigPath)) {
+    if (references.has(referencedConfigPath)) {
       continue;
     }
-
-    referencedConfigFiles.add(referencedConfigPath);
 
     const parsedReferencedConfig = getTSConfigFile(
       typescriptModule,
       referencedConfigPath,
     );
 
-    for (const fileName of parsedReferencedConfig.fileNames) {
-      referencedProjectFiles.add(path.resolve(fileName));
-    }
+    references.set(referencedConfigPath, {
+      compilerOptions: { ...defaults, ...parsedReferencedConfig.options },
+      rootFiles: resolveProjectFilesFromParsedConfig(parsedReferencedConfig),
+      watchOptions: parsedReferencedConfig.watchOptions,
+    });
 
     pendingProjectReferences.push(
       ...(parsedReferencedConfig.projectReferences ?? []),
     );
   }
 
-  return {
-    configFiles: [...referencedConfigFiles].sort(),
-    projectFiles: [...referencedProjectFiles].sort(),
-  };
+  return references;
 };
 
 const resolveTypescriptProject = async (
@@ -228,13 +221,12 @@ const resolveTypescriptProject = async (
   ts: typeof import("typescript"),
   fileSelection: ResolvedFileSelection,
 ): Promise<TypescriptProject> => {
-  let referencedProjectMetadata: {
-    configFiles: string[];
-    projectFiles: string[];
-  } = {
-    configFiles: [],
-    projectFiles: [],
+  const defaults: CompilerOptions = {
+    jsx: ts.JsxEmit.React,
+    module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.Latest,
   };
+  let references = new Map<string, CompilerProject>();
 
   let parsedConfig: import("typescript").ParsedCommandLine | undefined;
   let tsconfigPath: string | undefined;
@@ -250,9 +242,10 @@ const resolveTypescriptProject = async (
       const { getTSConfigFile } = await import("../utils/typescript");
 
       parsedConfig = getTSConfigFile(ts, absoluteTsconfigPath);
-      referencedProjectMetadata = resolveReferencedProjectMetadata(
+      references = resolveReferencedProjectMetadata(
         ts,
         getTSConfigFile,
+        defaults,
         parsedConfig.projectReferences,
       );
       tsconfigPath = absoluteTsconfigPath;
@@ -260,58 +253,97 @@ const resolveTypescriptProject = async (
   }
 
   const compilerOptions: CompilerOptions = {
-    jsx: ts.JsxEmit.React,
-    module: ts.ModuleKind.CommonJS,
-    target: ts.ScriptTarget.Latest,
+    ...defaults,
     ...parsedConfig?.options,
     ...config.compilerOptions,
   };
 
-  const projectFiles = parsedConfig
-    ? [
-        ...new Set([
-          ...resolveProjectFilesFromParsedConfig(parsedConfig),
-          ...referencedProjectMetadata.projectFiles,
-        ]),
-      ].sort()
+  const rootFiles = parsedConfig
+    ? resolveProjectFilesFromParsedConfig(parsedConfig)
     : await discoverDocgenFilesFromGlobs(rootDir, fileSelection);
-  const configFiles = resolveProjectConfigFiles(
-    tsconfigPath,
-    referencedProjectMetadata.configFiles,
-  );
+  const rootProject = {
+    compilerOptions,
+    rootFiles,
+    watchOptions: parsedConfig?.watchOptions,
+  };
+  const roots: TypescriptProject["roots"] = new Map();
+  // Give a referenced project's roots precedence over broad parent includes.
+  // Keep TypeScript's original paths for source file lookups.
+  for (const owner of [rootProject, ...references.values()]) {
+    for (const fileName of owner.rootFiles) {
+      roots.set(normalizeBoundaryPath(fileName), { owner, fileName });
+    }
+  }
+  const projectFiles = [...roots.keys()].sort();
+  const configFiles = tsconfigPath
+    ? [tsconfigPath, ...references.keys()].sort()
+    : [];
 
-  const docgenFiles = parsedConfig
-    ? projectFiles.filter((fileName) =>
-        fileSelection.matchesDocgenFile(fileName),
-      )
-    : projectFiles;
-  const rootFiles = parsedConfig ? projectFiles : docgenFiles;
+  // References without selected components need no separate builder or watch.
+  const docgenFiles: string[] = [];
+  const owners = new Set<CompilerProject>();
+  for (const [fileName, { owner }] of roots) {
+    if (parsedConfig && !fileSelection.matchesDocgenFile(fileName)) continue;
+    owners.add(owner);
+    docgenFiles.push(fileName);
+  }
 
   return {
-    compilerOptions,
+    ...rootProject,
     configFiles,
     docgenFiles,
+    owners,
     projectFiles,
     projectName:
       tsconfigPath ??
       path.join(rootDir, ".react-docgen-typescript.external-project"),
-    rootFiles,
+    roots,
     tsconfigPath,
-    watchOptions: parsedConfig?.watchOptions,
   };
 };
 
 const createProgram = async (
-  project: TypescriptProject,
+  project: CompilerProject,
   ts: typeof import("typescript"),
   oldProgram?: SemanticDiagnosticsBuilderProgram,
+  declarations?: DocumentRegistry,
 ) => {
   const host = ts.createIncrementalCompilerHost(
     project.compilerOptions,
     ts.sys,
   );
+  const getSourceFile = host.getSourceFile;
+  // Keep a separate checker per project, but let TypeScript share compatible
+  // declaration files (notably lib.dom and React) across this set of builds.
+  if (declarations) {
+    host.getSourceFile = (file, options, onError, fresh) => {
+      if (fresh || !/\.d\.[cm]?ts$/i.test(file)) {
+        return getSourceFile(file, options, onError, fresh);
+      }
+      const text = host.readFile(file);
+      if (text === undefined) return undefined;
+      // Builders survive source edits within the same configuration. Keep
+      // their existing declaration trees when both text and module format match.
+      const previous = oldProgram?.getSourceFile(file);
+      if (
+        previous?.text === text &&
+        (typeof options === "number" ||
+          options.impliedNodeFormat === previous.impliedNodeFormat)
+      ) {
+        return previous;
+      }
+      return declarations.acquireDocument(
+        file,
+        project.compilerOptions,
+        ts.ScriptSnapshot.fromString(text),
+        host.createHash?.(text) ?? text,
+        undefined,
+        options,
+      );
+    };
+  }
 
-  return ts.createSemanticDiagnosticsBuilderProgram(
+  const builder = ts.createSemanticDiagnosticsBuilderProgram(
     project.rootFiles,
     project.compilerOptions,
     host,
@@ -319,6 +351,9 @@ const createProgram = async (
     undefined,
     undefined,
   );
+  // A retained compiler host must not keep the previous builder alive.
+  host.getSourceFile = getSourceFile;
+  return builder;
 };
 
 const doNothing = (): void => {};
@@ -393,7 +428,7 @@ const closeProjectService = (
 };
 
 const startWatch = async (
-  project: TypescriptProject,
+  project: CompilerProject,
   ts: typeof import("typescript"),
   onProgramCreatedOrUpdated: (program: Program) => void,
 ) => {
@@ -634,7 +669,6 @@ const collectDirectTrackedFileDependencies = (
   currentFileName: string,
   dependencyCache: ProgramDependencyCache,
   program: Program,
-  trackedFiles: ReadonlySet<string>,
   typescriptModule: typeof import("typescript"),
 ) => {
   const currentFile = path.resolve(currentFileName);
@@ -710,17 +744,14 @@ const collectDirectTrackedFileDependencies = (
     }
   }
 
-  const directDependencies = [...referencedDependencyFiles]
-    .filter((dependencyFile) => trackedFiles.has(dependencyFile))
-    .sort();
+  const directDependencies = [...referencedDependencyFiles];
 
   directDependencyCache.set(currentFile, directDependencies);
   return directDependencies;
 };
 
-// Callers normalize the entry; ambient seeds and direct edges must match the
-// canonical membership maintained by syncFiles. The sorted result is a fresh
-// array, so consumers can reuse it without normalizing the whole graph again.
+// Keep TypeScript's path for traversal, including resolution of imports relative
+// to a symlink. Only the physical identity should cross the backend boundary.
 const collectTrackedFileDependencies = (
   entryFileName: string,
   cacheByProgram: WeakMap<Program, ProgramDependencyCache>,
@@ -733,26 +764,26 @@ const collectTrackedFileDependencies = (
     program,
     typescriptModule,
   );
-  const pendingFiles = [
-    path.resolve(entryFileName),
-    ...dependencyCache.sharedAmbient.filter((fileName) =>
-      trackedFiles.has(fileName),
-    ),
-  ];
+  const pendingFiles = [entryFileName, ...dependencyCache.sharedAmbient];
+  const sourcePaths = new Set<string>();
   const dependencyFiles = new Set<string>();
 
   while (pendingFiles.length > 0) {
     const currentFile = pendingFiles.pop();
-    if (currentFile === undefined || dependencyFiles.has(currentFile)) {
+    if (currentFile === undefined || sourcePaths.has(currentFile)) {
       continue;
     }
 
-    dependencyFiles.add(currentFile);
+    const physical = trackedFiles.has(currentFile)
+      ? currentFile
+      : normalizeBoundaryPath(currentFile);
+    if (!trackedFiles.has(physical)) continue;
+    sourcePaths.add(currentFile);
+    dependencyFiles.add(physical);
     const directDependencies = collectDirectTrackedFileDependencies(
       currentFile,
       dependencyCache,
       program,
-      trackedFiles,
       typescriptModule,
     );
 
@@ -761,11 +792,11 @@ const collectTrackedFileDependencies = (
     }
   }
 
-  return [...dependencyFiles].sort();
+  return { dependencies: [...dependencyFiles].sort(), sourcePaths };
 };
 
 const collectUnresolvedModuleDependencies = (
-  dependencyFiles: readonly string[],
+  dependencyFiles: Iterable<string>,
   cacheByProgram: WeakMap<Program, ProgramDependencyCache>,
   program: Program,
   typescriptModule: typeof import("typescript"),
@@ -863,7 +894,7 @@ const describeLegacyBackend = (
     cacheFingerprint: createDependencyVersionFingerprint({
       packageNames: ["react-docgen-typescript", "typescript"],
       rootDir,
-      schema: "legacy-backend-1",
+      schema: "legacy-backend-2",
     }),
     id: "react-docgen-typescript/legacy",
   });
@@ -998,8 +1029,12 @@ const createLegacyBackend = async (
   let project: TypescriptProject | undefined;
   let projectGeneration = 0;
   let initializationPromise: Promise<void> | null = null;
-  let tsProgram: Program | undefined;
-  let reusableTsBuilderProgram: SemanticDiagnosticsBuilderProgram | undefined;
+  const programs = new Map<CompilerProject, Program>();
+  const builders = new Map<
+    CompilerProject,
+    SemanticDiagnosticsBuilderProgram
+  >();
+  const aliases = new Map<string, Set<string>>();
   let typescriptModule: typeof import("typescript") | null = null;
   let docGenParser: FileParser | undefined;
   let dependencyCacheByProgram = new WeakMap<Program, ProgramDependencyCache>();
@@ -1007,7 +1042,7 @@ const createLegacyBackend = async (
   const projectDocgenFiles = new Set<string>();
   const projectTrackedFiles = new Set<string>();
   let syncedProjectFilesProgram: Program | undefined;
-  let closeWatch: CloseWatch | undefined;
+  const closeWatches = new Map<CompilerProject, CloseWatch>();
   let projectService: tss.server.ProjectService | null = null;
   const openProjectServiceFiles = new Map<
     Filepath,
@@ -1048,64 +1083,56 @@ const createLegacyBackend = async (
     trackedFiles: [...projectTrackedFiles],
   });
 
-  const collectProjectConfigFilesFromProgram = (
+  const syncProjectFilesFromPrograms = (
     nextProject: TypescriptProject,
-    program: Program,
+    serviceProgram?: Program,
   ) => {
+    if (serviceProgram && syncedProjectFilesProgram === serviceProgram) return;
+    syncedProjectFilesProgram = serviceProgram;
     const nextConfigFiles = new Set([
       ...projectConfigFiles,
       ...nextProject.configFiles,
     ]);
-    const pendingReferences = [
-      ...(program.getResolvedProjectReferences() ?? []),
-    ];
-    while (pendingReferences.length > 0) {
-      const reference = pendingReferences.pop();
-      if (!reference) continue;
-      nextConfigFiles.add(reference.sourceFile.fileName);
-      pendingReferences.push(...(reference.references ?? []));
-    }
-    return normalizeBoundaryPaths(nextConfigFiles);
-  };
-
-  const collectTrackedProjectFilesFromProgram = (
-    nextProject: TypescriptProject,
-    program: Program,
-  ) => {
     const nextTrackedFiles = new Set(nextProject.projectFiles);
-    for (const sourceFile of program.getSourceFiles()) {
-      if (!program.isSourceFileDefaultLibrary(sourceFile)) {
-        nextTrackedFiles.add(sourceFile.fileName);
+    const activePrograms = serviceProgram
+      ? [serviceProgram]
+      : programs.values();
+    for (const program of activePrograms) {
+      for (const sourceFile of program.getSourceFiles()) {
+        if (!program.isSourceFileDefaultLibrary(sourceFile)) {
+          nextTrackedFiles.add(sourceFile.fileName);
+        }
+      }
+      const pendingReferences = [
+        ...(program.getResolvedProjectReferences() ?? []),
+      ];
+      while (pendingReferences.length > 0) {
+        const reference = pendingReferences.pop();
+        if (!reference) continue;
+        nextConfigFiles.add(reference.sourceFile.fileName);
+        for (const fileName of reference.commandLine.fileNames) {
+          nextTrackedFiles.add(fileName);
+        }
+        pendingReferences.push(...(reference.references ?? []));
       }
     }
-    const pendingReferences = [
-      ...(program.getResolvedProjectReferences() ?? []),
-    ];
-    while (pendingReferences.length > 0) {
-      const reference = pendingReferences.pop();
-      if (!reference) continue;
-      for (const fileName of reference.commandLine.fileNames) {
-        nextTrackedFiles.add(fileName);
+    syncFiles(projectConfigFiles, nextConfigFiles);
+    // ProjectService visits one program at a time, so keep aliases from other
+    // active projects until the next reset. Builders supply the complete set.
+    if (!serviceProgram) aliases.clear();
+    const physicalFiles = new Set<string>();
+    for (const fileName of nextTrackedFiles) {
+      const logical = path.resolve(fileName);
+      const physical = normalizeBoundaryPath(logical);
+      physicalFiles.add(physical);
+      if (logical !== physical) {
+        const paths = aliases.get(physical) ?? new Set<string>();
+        paths.add(logical);
+        aliases.set(physical, paths);
       }
-      pendingReferences.push(...(reference.references ?? []));
     }
-    return normalizeBoundaryPaths(nextTrackedFiles);
-  };
-
-  const syncProjectFilesFromProgram = (
-    nextProject: TypescriptProject,
-    program: Program,
-  ) => {
-    if (syncedProjectFilesProgram === program) return;
-    syncedProjectFilesProgram = program;
-    syncFiles(
-      projectConfigFiles,
-      collectProjectConfigFilesFromProgram(nextProject, program),
-    );
-    syncFiles(
-      projectTrackedFiles,
-      collectTrackedProjectFilesFromProgram(nextProject, program),
-    );
+    projectTrackedFiles.clear();
+    for (const file of [...physicalFiles].sort()) projectTrackedFiles.add(file);
   };
 
   const syncInitialProjectFiles = (nextProject: TypescriptProject) => {
@@ -1117,7 +1144,7 @@ const createLegacyBackend = async (
         : nextProject.configFiles,
     );
     syncFiles(projectDocgenFiles, nextProject.docgenFiles);
-    syncFiles(projectTrackedFiles, nextProject.projectFiles);
+    for (const file of nextProject.projectFiles) projectTrackedFiles.add(file);
   };
 
   const settlePendingWatchUpdate = (result: UpdateCompletion) => {
@@ -1126,16 +1153,16 @@ const createLegacyBackend = async (
     pending?.resolve(result);
   };
 
-  const isPendingWatchUpdateReady = (program: Program) => {
-    if (!pendingWatchUpdate) return true;
-    for (const changedFile of pendingWatchUpdate.changedFiles) {
-      if (!existsSync(changedFile)) continue;
-      const sourceFile = program.getSourceFile(changedFile);
-      if (
-        !sourceFile ||
-        sourceFile.text !== readFileSync(changedFile, "utf-8")
-      ) {
-        return false;
+  const sourcePathsFor = (file: string) => [file, ...(aliases.get(file) ?? [])];
+
+  const isWatchFileCurrent = (changedFile: string) => {
+    if (!existsSync(changedFile)) return true;
+    const source = readFileSync(changedFile, "utf-8");
+    const paths = sourcePathsFor(changedFile);
+    for (const program of programs.values()) {
+      for (const fileName of paths) {
+        const sourceFile = program.getSourceFile(fileName);
+        if (sourceFile && sourceFile.text !== source) return false;
       }
     }
     return true;
@@ -1278,22 +1305,19 @@ const createLegacyBackend = async (
     return nextProject.getLanguageService(true).getProgram();
   };
 
-  const closeRuntimeState = ({
-    preserveReusableProgram = false,
-  }: {
-    preserveReusableProgram?: boolean;
-  } = {}) => {
-    closeWatch?.();
-    closeWatch = undefined;
+  const closeRuntimeState = () => {
+    for (const closeWatch of closeWatches.values()) closeWatch();
+    closeWatches.clear();
     if (projectService && project) {
       closeAllProjectServiceClientFiles();
       projectServiceProjectsByFile.clear();
       closeProjectService(projectService, project.projectName);
     }
     projectService = null;
-    if (!preserveReusableProgram) reusableTsBuilderProgram = undefined;
+    builders.clear();
     syncedProjectFilesProgram = undefined;
-    tsProgram = undefined;
+    programs.clear();
+    aliases.clear();
   };
 
   const clearProjectContext = () => {
@@ -1304,15 +1328,12 @@ const createLegacyBackend = async (
     projectConfigFiles.clear();
     projectDocgenFiles.clear();
     projectTrackedFiles.clear();
-    reusableTsBuilderProgram = undefined;
   };
 
   const hasRuntimeState = () =>
     runtimeMode === "projectService"
       ? projectService !== null
-      : runtimeMode === "watch"
-        ? tsProgram !== undefined && closeWatch !== undefined
-        : tsProgram !== undefined;
+      : project && programs.size === project.owners.size;
 
   const isObsoleteLifecycle = (token: number) =>
     disposed || token !== lifecycleToken;
@@ -1324,8 +1345,8 @@ const createLegacyBackend = async (
 
   const ensureInitialized = async (): Promise<void> => {
     if (disposed) throw new Error("Docgen backend has been disposed");
-    if (project && docGenParser && hasRuntimeState()) return;
     if (initializationPromise) return initializationPromise;
+    if (project && docGenParser && hasRuntimeState()) return;
     const token = lifecycleToken;
     const pendingInitialization = (async () => {
       typescriptModule ??= await loadTypescript();
@@ -1361,18 +1382,33 @@ const createLegacyBackend = async (
           }
           projectService = nextProjectService;
         }
-      } else if (runtimeMode === "watch") {
-        if (!tsProgram || !closeWatch) {
+        return;
+      }
+      const owners = activeProject.owners;
+      const declarations =
+        runtimeMode === "default" && owners.size > 1
+          ? activeTypescriptModule.createDocumentRegistry(
+              activeTypescriptModule.sys.useCaseSensitiveFileNames,
+              activeTypescriptModule.sys.getCurrentDirectory(),
+            )
+          : undefined;
+      for (const owner of owners) {
+        if (programs.has(owner)) continue;
+        if (runtimeMode === "watch") {
           const [nextProgram, nextCloseWatch] = await startWatch(
-            activeProject,
+            owner,
             activeTypescriptModule,
             (program) => {
               if (isObsoleteLifecycle(token)) return;
+              // The initial callback runs synchronously while starting the watch.
+              if (!closeWatches.has(owner)) return;
               clearDependencyAnalysisCache();
-              reusableTsBuilderProgram = undefined;
-              tsProgram = program;
-              syncProjectFilesFromProgram(activeProject, program);
-              if (pendingWatchUpdate && isPendingWatchUpdateReady(program)) {
+              programs.set(owner, program);
+              syncProjectFilesFromPrograms(activeProject);
+              if (
+                pendingWatchUpdate &&
+                [...pendingWatchUpdate.changedFiles].every(isWatchFileCurrent)
+              ) {
                 settlePendingWatchUpdate({
                   project: getProjectState(),
                   revision: pendingWatchUpdate.revision,
@@ -1385,21 +1421,21 @@ const createLegacyBackend = async (
             nextCloseWatch();
             return;
           }
-          tsProgram = nextProgram;
-          closeWatch = nextCloseWatch;
-          syncProjectFilesFromProgram(activeProject, nextProgram);
+          programs.set(owner, nextProgram);
+          closeWatches.set(owner, nextCloseWatch);
+        } else {
+          const builder = await createProgram(
+            owner,
+            activeTypescriptModule,
+            builders.get(owner),
+            declarations,
+          );
+          if (isObsoleteLifecycle(token)) return;
+          builders.set(owner, builder);
+          programs.set(owner, builder.getProgram());
         }
-      } else if (!tsProgram) {
-        const nextBuilderProgram = await createProgram(
-          activeProject,
-          activeTypescriptModule,
-          reusableTsBuilderProgram,
-        );
-        if (isObsoleteLifecycle(token)) return;
-        reusableTsBuilderProgram = nextBuilderProgram;
-        tsProgram = nextBuilderProgram.getProgram();
-        syncProjectFilesFromProgram(activeProject, tsProgram);
       }
+      syncProjectFilesFromPrograms(activeProject);
     })();
     initializationPromise = pendingInitialization;
     try {
@@ -1414,6 +1450,17 @@ const createLegacyBackend = async (
   const initialize = async (): Promise<BackendProjectState> => {
     await ensureInitialized();
     return getProjectState();
+  };
+
+  const getProgramForFile = (physicalFile: string, source: string) => {
+    const root = project?.roots.get(physicalFile);
+    const fileName = root?.fileName ?? physicalFile;
+    if (projectService) {
+      const program = getProjectServiceProgram(fileName, source);
+      if (project && program) syncProjectFilesFromPrograms(project, program);
+      return { fileName, program };
+    }
+    return { fileName, program: root && programs.get(root.owner) };
   };
 
   const prepareCacheValidation: NonNullable<
@@ -1432,21 +1479,21 @@ const createLegacyBackend = async (
     ) {
       return undefined;
     }
-    const normalizedFileName = normalizeBoundaryPath(fileName);
-    const program =
-      tsProgram ?? getProjectServiceProgram(normalizedFileName, source);
-    if (!program?.getSourceFile(normalizedFileName) || !typescriptModule) {
+    const { fileName: sourcePath, program } = getProgramForFile(
+      normalizeBoundaryPath(fileName),
+      source,
+    );
+    if (!program?.getSourceFile(sourcePath) || !typescriptModule) {
       return undefined;
     }
-    syncProjectFilesFromProgram(project, program);
     return {
       dependencies: collectTrackedFileDependencies(
-        normalizedFileName,
+        sourcePath,
         dependencyCacheByProgram,
         program,
         projectTrackedFiles,
         typescriptModule,
-      ),
+      ).dependencies,
       project: getProjectState(),
     };
   };
@@ -1468,68 +1515,49 @@ const createLegacyBackend = async (
       if (completion.status !== "superseded") break;
     }
     await ensureInitialized();
-    let activeProgram: Program | undefined;
-    const collectDependencies = () =>
-      activeProgram && project && typescriptModule
-        ? collectTrackedFileDependencies(
-            normalizedFileName,
-            dependencyCacheByProgram,
-            activeProgram,
-            projectTrackedFiles,
-            typescriptModule,
-          )
-        : [];
-
+    let dependencies: string[] = [];
+    let unresolvedDependencies: string[] = [];
     try {
-      if (!docGenParser) {
+      if (!docGenParser || !typescriptModule) {
         throw new Error("Internal error: docgen parser was not initialized");
       }
-      const componentDocs = docGenParser.parseWithProgramProvider(
+      const { fileName: sourcePath, program } = getProgramForFile(
         normalizedFileName,
-        () => {
-          if (tsProgram) {
-            activeProgram = tsProgram;
-            return tsProgram;
-          }
-          const languageServiceProgram = getProjectServiceProgram(
-            normalizedFileName,
-            source,
-          );
-          if (languageServiceProgram) {
-            activeProgram = languageServiceProgram;
-            return languageServiceProgram;
-          }
-          throw new Error("Internal error: no TypeScript program available");
-        },
+        source,
       );
-      if (activeProgram && project)
-        syncProjectFilesFromProgram(project, activeProgram);
-      const dependencies = collectDependencies();
-      const unresolvedDependencies =
-        activeProgram && project && typescriptModule
-          ? collectUnresolvedModuleDependencies(
-              dependencies,
-              dependencyCacheByProgram,
-              activeProgram,
-              typescriptModule,
-            )
-          : [];
-      const components =
-        activeProgram && typescriptModule
-          ? resolveComponentDocRuntimeTargets(
-              componentDocs,
-              activeProgram.getTypeChecker(),
-              activeProgram.getSourceFile(normalizedFileName) ??
-                (() => {
-                  throw new Error(
-                    `Internal error: source file "${normalizedFileName}" was not found in the active TypeScript program`,
-                  );
-                })(),
-              typescriptModule,
-            ).map(toNeutralComponent)
-          : componentDocs.map((component) =>
-              toNeutralComponent({ ...component, targetExpression: null }),
-            );
+      if (!program) {
+        throw new Error("Internal error: no TypeScript program available");
+      }
+      const tracked = collectTrackedFileDependencies(
+        sourcePath,
+        dependencyCacheByProgram,
+        program,
+        projectTrackedFiles,
+        typescriptModule,
+      );
+      dependencies = tracked.dependencies;
+      unresolvedDependencies = collectUnresolvedModuleDependencies(
+        tracked.sourcePaths,
+        dependencyCacheByProgram,
+        program,
+        typescriptModule,
+      );
+      const sourceFile = program.getSourceFile(sourcePath);
+      if (!sourceFile) {
+        throw new Error(
+          `Internal error: source file "${sourcePath}" was not found in the active TypeScript program`,
+        );
+      }
+      const componentDocs = docGenParser.parseWithProgramProvider(
+        sourcePath,
+        () => program,
+      );
+      const components = resolveComponentDocRuntimeTargets(
+        componentDocs,
+        program.getTypeChecker(),
+        sourceFile,
+        typescriptModule,
+      ).map(toNeutralComponent);
       return {
         components,
         dependencies,
@@ -1539,22 +1567,13 @@ const createLegacyBackend = async (
         unresolvedDependencies,
       };
     } catch (error) {
-      const dependencies = collectDependencies();
       return {
         dependencies,
         error: toBackendErrorRecord(error),
         project: getProjectState(),
         revision,
         status: "error",
-        unresolvedDependencies:
-          activeProgram && project && typescriptModule
-            ? collectUnresolvedModuleDependencies(
-                dependencies,
-                dependencyCacheByProgram,
-                activeProgram,
-                typescriptModule,
-              )
-            : [],
+        unresolvedDependencies,
       };
     }
   };
@@ -1628,17 +1647,19 @@ const createLegacyBackend = async (
         typescriptModule,
         fileSelection as ResolvedFileSelection,
       );
-      let isCandidateProjectMember =
-        candidateProject.projectFiles.includes(changedFile);
-      if (!isCandidateProjectMember) {
-        const candidateProgram = await createProgram(
-          candidateProject,
-          typescriptModule,
-        );
-        isCandidateProjectMember = collectTrackedProjectFilesFromProgram(
-          candidateProject,
-          candidateProgram.getProgram(),
-        ).includes(changedFile);
+      let isCandidateProjectMember = candidateProject.roots.has(changedFile);
+      for (const owner of candidateProject.owners) {
+        if (isCandidateProjectMember) break;
+        const program = (
+          await createProgram(owner, typescriptModule)
+        ).getProgram();
+        isCandidateProjectMember = program
+          .getSourceFiles()
+          .some(
+            (file) =>
+              !program.isSourceFileDefaultLibrary(file) &&
+              normalizeBoundaryPath(file.fileName) === changedFile,
+          );
       }
       if (!isCandidateProjectMember) {
         return { revision: change.revision, status: "ignored" };
@@ -1663,10 +1684,18 @@ const createLegacyBackend = async (
         (!project.tsconfigPath && isPotentialTypescriptFile)
       : isPotentialTypescriptFile;
     if (!isTracked) return { revision: change.revision, status: "ignored" };
-    clearDependencyAnalysisCache();
     if (runtimeMode === "watch") {
       if (!project || !hasRuntimeState()) {
         return { revision: change.revision, status: "ignored" };
+      }
+      // No callback is coming for already updated programs or an unselected
+      // reference without a watcher.
+      if (!pendingWatchUpdate && isWatchFileCurrent(changedFile)) {
+        return {
+          project: getProjectState(),
+          revision: change.revision,
+          status: "ready",
+        };
       }
       const carriedAffectedFiles = pendingWatchUpdate
         ? [...pendingWatchUpdate.affectedFiles]
@@ -1695,16 +1724,37 @@ const createLegacyBackend = async (
       return { ready: promise, revision: change.revision, status: "pending" };
     }
     if (runtimeMode === "projectService") {
+      clearDependencyAnalysisCache();
       if (projectService) {
-        const closeTemporaryFile = syncProjectServiceFileFromDisk(changedFile);
-        try {
-          refreshProjectServiceProjects(changedFile, affectedFiles);
-        } finally {
-          if (closeTemporaryFile) projectService.closeClientFile(changedFile);
+        // A single physical edit may back several distinct TS ScriptInfos.
+        const knownAliases = aliases.get(changedFile);
+        const changedPaths = knownAliases ? [...knownAliases] : [];
+        if (!knownAliases || projectService.getScriptInfo(changedFile)) {
+          changedPaths.push(changedFile);
+        }
+        for (const fileName of changedPaths) {
+          const closeTemporaryFile = syncProjectServiceFileFromDisk(fileName);
+          try {
+            refreshProjectServiceProjects(fileName, affectedFiles);
+          } finally {
+            if (closeTemporaryFile) projectService.closeClientFile(fileName);
+          }
         }
       }
     } else {
-      closeRuntimeState({ preserveReusableProgram: true });
+      // Keep unaffected builders and their dependency caches alive. An imported
+      // file may be shared by several owners, even before all are transformed.
+      const paths = sourcePathsFor(changedFile);
+      for (const [owner, program] of programs) {
+        if (
+          paths.some((file) => program.getSourceFile(file)) ||
+          affectedFiles.some(
+            (file) => project?.roots.get(file)?.owner === owner,
+          )
+        ) {
+          programs.delete(owner);
+        }
+      }
     }
     return {
       project: getProjectState(),
@@ -1739,7 +1789,10 @@ const createLegacyBackend = async (
     prepareCacheValidation,
     recordCacheHit({ fileName }) {
       if (runtimeMode === "projectService") {
-        touchProjectServiceOpenFile(normalizeBoundaryPath(fileName));
+        const physical = normalizeBoundaryPath(fileName);
+        touchProjectServiceOpenFile(
+          project?.roots.get(physical)?.fileName ?? physical,
+        );
       }
     },
     reset,
