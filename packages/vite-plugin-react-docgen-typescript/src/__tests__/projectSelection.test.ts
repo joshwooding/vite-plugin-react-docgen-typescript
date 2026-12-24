@@ -263,6 +263,29 @@ describe("file-selection contract", () => {
       expect(
         await runTransform(plugin, componentSource, componentPath, warn),
       ).toBeUndefined();
+      if (command === "serve") {
+        if (
+          typeof plugin.configureServer !== "function" ||
+          typeof plugin.hotUpdate !== "function"
+        ) {
+          throw new Error("Expected Vite server hooks");
+        }
+        const watcher = { on: vi.fn(), off: vi.fn() };
+        plugin.configureServer({ watcher } as never);
+        expect(watcher.on).not.toHaveBeenCalled();
+        const read = vi.fn(() => "export type Size = number;");
+        await plugin.hotUpdate.call(
+          { warn } as never,
+          {
+            file: path.join(root, "new.ts"),
+            modules: [],
+            read,
+            timestamp: 1,
+            type: "create",
+          } as never,
+        );
+        expect(read).not.toHaveBeenCalled();
+      }
       expect(warn).not.toHaveBeenCalled();
       expect(typescriptLoads).toBe(0);
       expect(docgenLoads).toBe(0);
@@ -339,6 +362,90 @@ describe("file-selection contract", () => {
       ),
     );
   });
+
+  it.each([
+    ["default", {}],
+    ["watch", { EXPERIMENTAL_useWatchProgram: true }],
+  ] as const)(
+    "uses each referenced project's own aliases even with a broad parent include in %s mode",
+    async (_, options) => {
+      const root = createTemporaryDirectory();
+      const source =
+        'import type { Props } from "@ui/props"; export const Button = (_props: Props) => null;';
+      const names = ["first", "second"];
+      const compilerOptions = {
+        jsx: "preserve",
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        types: [],
+      };
+      writeFileSync(
+        path.join(root, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions,
+          include: ["**/*"],
+          references: names.map((name) => ({ path: `./${name}` })),
+        }),
+      );
+      for (const name of names) {
+        const directory = path.join(root, name);
+        mkdirSync(path.join(directory, "src"), { recursive: true });
+        writeFileSync(
+          path.join(directory, "tsconfig.json"),
+          JSON.stringify({
+            compilerOptions: {
+              ...compilerOptions,
+              composite: true,
+              paths: { "@ui/*": ["./src/*"] },
+            },
+            include: ["src"],
+          }),
+        );
+        writeFileSync(path.join(directory, "src/Button.tsx"), source);
+        writeFileSync(
+          path.join(
+            directory,
+            name === "first" ? "src/props.d.ts" : "src/props.ts",
+          ),
+          `export interface Props { ${name}: string }`,
+        );
+      }
+      const plugin = await createPlugin(options);
+      await runConfigResolved(plugin, root);
+      const transform = async (name: string) =>
+        expectGeneratedDocgen(
+          await runTransform(
+            plugin,
+            source,
+            path.join(root, name, "src/Button.tsx"),
+          ),
+        );
+      const other = await transform("second");
+      expect(other).toContain('"second":{');
+      expect(await transform("first")).toContain('"first":{');
+      const file = path.join(root, "first/src/props.d.ts");
+      const updated = "export interface Props { updated: boolean }";
+      writeFileSync(file, updated);
+      if (typeof plugin.hotUpdate !== "function")
+        throw new Error("Expected hotUpdate");
+      await plugin.hotUpdate.call(
+        {
+          environment: { moduleGraph: { getModulesByFile: () => undefined } },
+          warn: vi.fn(),
+        } as never,
+        {
+          file,
+          modules: [],
+          read: () => updated,
+          timestamp: 1,
+          type: "update",
+        } as never,
+      );
+      expect(await transform("first")).toContain('"updated":{');
+      expect(await transform("second")).toBe(other);
+    },
+    20_000,
+  );
 
   it("keeps nonmatching configured roots and declarations as analysis-only inputs", async () => {
     const root = createTemporaryDirectory();

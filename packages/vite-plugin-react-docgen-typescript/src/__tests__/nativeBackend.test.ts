@@ -685,6 +685,113 @@ export const Component = (_props: Props) => null;
     }
   });
 
+  it("targets the named function in a default export", async () => {
+    const source =
+      "export default function Button(props: { label: string }) { return null; }";
+    const fixture = createFixture({ "Button.tsx": source });
+    const backend = await createBackend(fixture);
+    try {
+      const result = await backend.analyze({
+        fileName: path.join(fixture.root, "Button.tsx"),
+        revision: 1,
+        source,
+      });
+      expect(result).toMatchObject({
+        status: "ok",
+        components: [
+          {
+            displayName: "Button",
+            targetExpression: "Button",
+            props: { label: { type: { name: "string" } } },
+          },
+        ],
+      });
+    } finally {
+      await backend.dispose();
+    }
+  });
+
+  it("reads same-line displayName assignments without matching comments", async () => {
+    const source = `/*
+Button.displayName = "Comment";
+*/
+export const Button = () => null; Button.displayName = "Custom" as const;
+export const Other = () => null;
+function unrelated() {
+  const Other = () => null;
+  Other.displayName = "Shadow";
+}`;
+    const fixture = createFixture({ "Button.tsx": source });
+    const backend = await createBackend(fixture);
+    try {
+      const result = await backend.analyze({
+        fileName: path.join(fixture.root, "Button.tsx"),
+        revision: 1,
+        source,
+      });
+      expect(result).toMatchObject({
+        status: "ok",
+        components: [
+          { targetExpression: "Button", displayName: "Custom" },
+          { targetExpression: "Other", displayName: "Other" },
+        ],
+      });
+    } finally {
+      await backend.dispose();
+    }
+  });
+
+  it("merges discriminated unions without requiring variant-only props", async () => {
+    const source = `type Props =
+  | { kind: "url"; href: string; label: string; id: string }
+  | { kind: "action"; onClick(): void; label?: string; id: number }
+  | { kind: "text"; label: string };
+export const Button = (_props: Props) => null;`;
+    const fixture = createFixture({ "Button.tsx": source });
+    const backend = await createBackend(fixture, {
+      shouldExtractValuesFromUnion: true,
+      shouldSortUnions: true,
+    });
+    try {
+      const result = await backend.analyze({
+        fileName: path.join(fixture.root, "Button.tsx"),
+        revision: 1,
+        source,
+      });
+      expect(result.status).toBe("ok");
+      if (result.status !== "ok") return;
+      const props = result.components[0]?.props;
+      expect(props).toMatchObject({
+        kind: {
+          required: true,
+          type: {
+            name: "enum",
+            value: [
+              { value: '"action"' },
+              { value: '"text"' },
+              { value: '"url"' },
+            ],
+          },
+        },
+        href: { required: false, type: { name: "string" } },
+        onClick: { required: false, type: { name: "() => void" } },
+        label: { required: false },
+        id: { required: false },
+      });
+      expect(props?.id.type.name.split(" | ").sort()).toEqual([
+        "number",
+        "string",
+      ]);
+      expect(props?.kind.type.raw?.split(" | ").sort()).toEqual([
+        '"action"',
+        '"text"',
+        '"url"',
+      ]);
+    } finally {
+      await backend.dispose();
+    }
+  });
+
   it("targets the local runtime binding for an aliased named export", async () => {
     const fixture = createFixture({
       "Component.tsx": `const Local = (_props: { value: string }) => null;

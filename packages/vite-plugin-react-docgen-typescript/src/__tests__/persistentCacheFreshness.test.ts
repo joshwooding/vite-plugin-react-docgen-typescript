@@ -20,6 +20,103 @@ import { runTransformHook } from "./support/pluginHooks";
 describe.each(["legacy", "project-service"] as const)(
   "persistent project membership in %s",
   (docgenMode) => {
+    it("tracks transitive symlink imports by physical path on disk and during HMR", async () => {
+      const root = mkdtempSync(path.join(tmpdir(), "vite-rdt-linked-"));
+      const shared = path.join(root, "shared");
+      const props = path.join(shared, "props.ts");
+      const component = path.join(root, "src/Button.tsx");
+      const source =
+        'import type { Props } from "./shared"; export const Button = (_props: Props) => null;';
+      const writeProps = (name: string) => {
+        const updated = `export interface Props { ${name}: string }`;
+        writeFileSync(props, updated);
+        return updated;
+      };
+      const options: Options = { docgenMode, fileSystemCache: true };
+      const factory = createLegacyBackendFactory(options);
+      const plugins: ReturnType<typeof createPlugin>[] = [];
+      const context = { addWatchFile: vi.fn(), warn: vi.fn() };
+      const start = async () => {
+        const plugin = createPlugin(options, factory);
+        plugins.push(plugin);
+        // @ts-expect-error Focused harness supplies the resolved fields used.
+        await plugin.configResolved?.({ root, command: "serve" });
+        return plugin;
+      };
+      const transform = async (plugin: ReturnType<typeof createPlugin>) => {
+        const result = await runTransformHook(
+          plugin,
+          context,
+          source,
+          component,
+        );
+        if (!result || typeof result === "string")
+          throw new Error("Expected transformed component");
+        return result.code;
+      };
+      try {
+        mkdirSync(shared);
+        mkdirSync(path.dirname(component));
+        symlinkSync(
+          shared,
+          path.join(root, "src/shared"),
+          process.platform === "win32" ? "junction" : "dir",
+        );
+        writeFileSync(
+          path.join(root, "tsconfig.json"),
+          JSON.stringify({
+            compilerOptions: {
+              jsx: "preserve",
+              module: "ESNext",
+              moduleResolution: "Bundler",
+              types: [],
+            },
+            include: ["src"],
+          }),
+        );
+        writeFileSync(component, source);
+        writeFileSync(
+          path.join(shared, "index.ts"),
+          'export type { Props } from "./props";',
+        );
+        writeProps("label");
+        const seed = await start();
+        expect(await transform(seed)).toContain('"label":{');
+        expect(context.addWatchFile).toHaveBeenCalledWith(
+          normalizeBoundaryPath(props).replaceAll("\\", "/"),
+        );
+        if (typeof seed.closeBundle === "function")
+          await seed.closeBundle.call({} as never);
+        writeProps("caption");
+        const warm = await start();
+        expect(await transform(warm)).toContain('"caption":{');
+        const updated = writeProps("title");
+        if (typeof warm.hotUpdate !== "function")
+          throw new Error("Expected hotUpdate");
+        await warm.hotUpdate.call(
+          {
+            ...context,
+            environment: { moduleGraph: { getModulesByFile: () => undefined } },
+          } as never,
+          {
+            file: props,
+            modules: [],
+            read: () => updated,
+            timestamp: 1,
+            type: "update",
+          } as never,
+        );
+        expect(await transform(warm)).toContain('"title":{');
+        expect(await transform(await start())).toContain('"title":{');
+        expect(context.warn).not.toHaveBeenCalled();
+      } finally {
+        for (const plugin of plugins)
+          if (typeof plugin.closeBundle === "function")
+            await plugin.closeBundle.call({} as never);
+        rmSync(root, { force: true, recursive: true });
+      }
+    }, 30_000);
+
     it("tracks aliased missing candidates restored from disk by physical identity", async () => {
       const root = mkdtempSync(path.join(tmpdir(), "vite-rdt-cache-alias-"));
       const projectRoot = path.join(root, "project");

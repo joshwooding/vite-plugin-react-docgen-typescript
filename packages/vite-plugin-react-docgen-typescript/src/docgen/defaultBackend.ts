@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { isFileSystemCacheEnabled } from "../utils/cache";
 import type { Options } from "../utils/options";
 import type { DocgenBackendFactory } from "./backend";
 import { createLegacyBackendFactory } from "./legacyBackend";
@@ -44,7 +45,7 @@ const canSelectNative = (options: Options, version?: string) => {
     options.componentNameResolver === undefined &&
     options.customComponentTypes === undefined &&
     typeof options.propFilter !== "function" &&
-    !options.fileSystemCache &&
+    !isFileSystemCacheEnabled(options.fileSystemCache) &&
     !Object.hasOwn(options, "EXPERIMENTAL_useWatchProgram") &&
     !Object.hasOwn(options, "EXPERIMENTAL_useProjectService") &&
     hasStableNativeEntryPoints()

@@ -458,14 +458,48 @@ const resolveExportSymbol = (
   }
 };
 
+const getPropEntries = function* (
+  propsType: NativeType,
+  project: NativeProject,
+  sync: NativeSyncModule,
+) {
+  const { checker } = project;
+  const common = yield* checker.getPropertiesOfType.gen(propsType);
+  const entries: {
+    declaration: NativeNode;
+    symbol: NativeSymbol;
+    variantOnly: boolean;
+  }[] = [];
+  const add = (symbol: NativeSymbol, variantOnly: boolean) => {
+    const declaration = resolveDeclaration(symbol, project);
+    if (declaration) entries.push({ declaration, symbol, variantOnly });
+  };
+  for (const symbol of common) add(symbol, false);
+  if (propsType.isUnionType()) {
+    // Keep the checker's merged types and optionality for common keys.
+    // Other keys need each variant's declaration for dependency tracking.
+    const commonNames = new Set(common.map(({ name }) => name));
+    const members = yield* propsType.getTypes.gen();
+    const variants = yield* sync.all(
+      ...members.map((member) => checker.getPropertiesOfType.gen(member)),
+    );
+    for (const variant of variants) {
+      for (const symbol of variant) {
+        if (!commonNames.has(symbol.name)) add(symbol, true);
+      }
+    }
+  }
+  return entries;
+};
+
 const getDeclarationParents = (
-  symbol: NativeSymbol,
+  declarations: NativeSymbol["declarations"],
   project: NativeProject,
   fallbackName: string,
 ): readonly DocgenParent[] => {
   const parents = new Map<string, DocgenParent>();
 
-  for (const declaration of symbol.declarations) {
+  for (const declaration of declarations) {
     const node = declaration.resolve(project);
     const fileName = trimDeclarationFileName(
       node?.getSourceFile().fileName ?? declaration.path,
@@ -539,7 +573,7 @@ const getDocgenType = ({
   project: NativeProject;
   symbol: NativeSymbol;
   sync: NativeSyncModule;
-  type: NativeType;
+  type: NativeType | undefined;
   unionTypes: readonly NativeType[];
 }): DocgenPropType => {
   if (config.shouldExtractValuesFromUnion && formatted === "boolean") {
@@ -561,7 +595,10 @@ const getDocgenType = ({
 
   if (!shouldExtractUnion) return { name: formatted };
 
-  let raw = getTypeDeclarationText(type, symbol, project) ?? formatted;
+  // A single declaration can describe just one branch of a merged prop.
+  let raw = type
+    ? (getTypeDeclarationText(type, symbol, project) ?? formatted)
+    : formatted;
   const hasUndefined = literalValues.includes("undefined");
   if (hasUndefined && !splitUnionText(raw).includes("undefined")) {
     raw = `${raw} | undefined`;
@@ -678,34 +715,23 @@ const getBindingDefaults = (
   return defaults;
 };
 
-const escapeRegExp = (value: string) =>
-  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-const getAssignedString = (
-  source: string,
-  target: string,
-  property: string,
-) => {
-  const match = new RegExp(
-    `(?:^|\\n)\\s*${escapeRegExp(target)}\\.${property}\\s*=\\s*(["'])(.*?)\\1`,
-    "m",
-  ).exec(source);
-  return match?.[2];
-};
-
-const getObjectDefaults = (
+const getComponentAssignments = (
   sourceFile: NativeSourceFile,
   target: string,
   ast: NativeAstModule,
 ) => {
-  const visit = (node: NativeNode): Map<string, string> | undefined => {
+  let displayName: string | undefined;
+  const defaults = new Map<string, string>();
+  const visit = (node: NativeNode): void => {
+    // A function body can contain another binding with the same name.
+    if (ast.isFunctionLikeDeclaration(node)) return;
     if (
       ast.isBinaryExpression(node) &&
       node.operatorToken.kind === ast.SyntaxKind.EqualsToken &&
       ast.isPropertyAccessExpression(node.left) &&
-      node.left.expression.getText() === target &&
-      node.left.name.getText() === "defaultProps"
+      node.left.expression.getText() === target
     ) {
+      const propertyName = node.left.name.getText();
       let expression = node.right;
       while (
         ast.isAsExpression(expression) ||
@@ -715,8 +741,16 @@ const getObjectDefaults = (
         ast.isNonNullExpression(expression)
       )
         expression = expression.expression;
-      if (ast.isObjectLiteralExpression(expression)) {
-        const defaults = new Map<string, string>();
+      if (
+        propertyName === "displayName" &&
+        ast.isStringLiteralLikeNode(expression)
+      ) {
+        displayName = expression.text;
+      } else if (
+        propertyName === "defaultProps" &&
+        ast.isObjectLiteralExpression(expression)
+      ) {
+        defaults.clear();
         for (const property of expression.properties) {
           if (!ast.isPropertyAssignment(property)) continue;
           defaults.set(
@@ -724,12 +758,12 @@ const getObjectDefaults = (
             property.initializer.getText(),
           );
         }
-        return defaults;
       }
     }
-    return node.forEachChild(visit);
+    node.forEachChild(visit);
   };
-  return visit(sourceFile) ?? new Map<string, string>();
+  visit(sourceFile);
+  return { defaults, displayName };
 };
 
 const shouldIncludeProp = (
@@ -766,6 +800,59 @@ const addSymbolDependencies = (
     }
     if (trackedFiles.has(declarationPath)) dependencies.add(declarationPath);
   }
+};
+
+// A primitive or optional union can lose its alias in the checked type.
+// Follow the written references as well, including any intermediate re-exports.
+const collectDeclaredTypeSymbols = function* (
+  declarations: ReadonlySet<NativeNode>,
+  project: NativeProject,
+  ast: NativeAstModule,
+  sync: NativeSyncModule,
+): NativeRequestGenerator<Set<NativeSymbol>> {
+  const names = new Set<NativeNode>();
+  const visit = (node: NativeNode): void => {
+    if (ast.isTypeReferenceNode(node)) names.add(node.typeName);
+    if (ast.isImportTypeNode(node) && node.qualifier) names.add(node.qualifier);
+    node.forEachChild(visit);
+  };
+  for (const declaration of declarations) {
+    if (
+      (ast.isPropertySignatureDeclaration(declaration) ||
+        ast.isPropertyDeclaration(declaration) ||
+        ast.isParameterDeclaration(declaration)) &&
+      declaration.type
+    )
+      visit(declaration.type);
+  }
+
+  const seen = new Set<NativeSymbol>();
+  const { checker } = project;
+  while (names.size > 0) {
+    let symbols = yield* checker.getSymbolAtLocation.gen([...names]);
+    names.clear();
+    while (symbols.length > 0) {
+      const aliases: NativeSymbol[] = [];
+      for (const symbol of symbols) {
+        if (!symbol || seen.has(symbol)) continue;
+        seen.add(symbol);
+        if (symbol.flags & sync.SymbolFlags.Alias) {
+          aliases.push(symbol);
+        } else if (symbol.flags & sync.SymbolFlags.TypeAlias) {
+          const declaration = resolveDeclaration(symbol, project);
+          if (declaration && ast.isTypeAliasDeclaration(declaration))
+            visit(declaration.type);
+        }
+      }
+      if (!aliases.length) break;
+      const resolveAlias =
+        checker.getImmediateAliasedSymbol ?? checker.getAliasedSymbol;
+      symbols = yield* sync.all(
+        ...aliases.map((symbol) => resolveAlias.gen(symbol)),
+      );
+    }
+  }
+  return seen;
 };
 
 // TypeScript 7.1 re-requests type-reference arguments through the checker.
@@ -928,6 +1015,7 @@ const extractNativeComponents = function* ({
   const checker = project.checker;
   const compoundTypesById = new Map<number, readonly NativeType[]>();
   const dependencies = new Set<string>([normalizeBoundaryPath(fileName)]);
+  const propDeclarations = new Set<NativeNode>();
   const seenDependencyTypes = new Set<number>();
   const normalizedDeclarationPaths = new Map<string, string>();
   const moduleSymbol = yield* checker.getSymbolOfSourceFile.gen(fileName);
@@ -947,10 +1035,6 @@ const extractNativeComponents = function* ({
     );
     const declaration = resolveDeclaration(componentSymbol, project);
     if (!declaration) continue;
-    const exportedComponentName =
-      exportSymbol.name === "default"
-        ? componentSymbol.name
-        : exportSymbol.name;
     const targetExpression = getLocalRuntimeTarget({
       ast,
       componentSymbol,
@@ -961,7 +1045,9 @@ const extractNativeComponents = function* ({
     if (
       !targetExpression ||
       !IDENTIFIER_PATTERN.test(targetExpression) ||
-      !/^[A-Z]/.test(exportedComponentName)
+      !/^[A-Z]/.test(
+        exportSymbol.name === "default" ? targetExpression : exportSymbol.name,
+      )
     ) {
       continue;
     }
@@ -992,19 +1078,21 @@ const extractNativeComponents = function* ({
       sourceFile as never,
     );
     const visibleName = componentTags.visibleName;
+    const assigned = getComponentAssignments(sourceFile, targetExpression, ast);
     const displayName =
       resolvedDisplayName ||
       (typeof visibleName === "string" && visibleName) ||
-      getAssignedString(sourceFile.text, targetExpression, "displayName") ||
+      assigned.displayName ||
       (exportSymbol.name === "default"
         ? getDefaultComponentName(sourceFile.fileName)
         : componentSymbol.name);
     const bindingDefaults = getBindingDefaults(declaration, ast);
-    const objectDefaults = getObjectDefaults(sourceFile, targetExpression, ast);
     const props: Record<string, DocgenProp> = {};
     const parameters = yield* signature.getParameters.gen();
 
     if (parameters[0]) {
+      const parameter = resolveDeclaration(parameters[0], project);
+      if (parameter) propDeclarations.add(parameter);
       const propsType = yield* checker.getParameterType.gen(signature, 0);
       const [propsAliasSymbol, propsSymbol] = yield* sync.all(
         propsType.getAliasSymbol.gen(),
@@ -1012,15 +1100,8 @@ const extractNativeComponents = function* ({
       );
       const propsParentName =
         propsAliasSymbol?.name ?? propsSymbol?.name ?? parameters[0].name;
-      const propEntries = (yield* checker.getPropertiesOfType.gen(propsType))
-        .map((symbol) => ({
-          declaration: resolveDeclaration(symbol, project),
-          symbol,
-        }))
-        .filter(
-          (entry): entry is { declaration: NativeNode; symbol: NativeSymbol } =>
-            entry.declaration !== undefined,
-        );
+      const propEntries = yield* getPropEntries(propsType, project, sync);
+      const variantIndices = new Map<string, number[]>();
       // The builtin filter only needs the declaring file. Avoid requesting
       // discarded props' documentation and type display text, but retain their
       // semantic types and declaration dependencies for edit invalidation.
@@ -1032,11 +1113,19 @@ const extractNativeComponents = function* ({
         const parents =
           config.propFilter === undefined &&
           entry.symbol.declarations[0]?.path.includes("node_modules")
-            ? getDeclarationParents(entry.symbol, project, propsParentName)
+            ? getDeclarationParents(
+                entry.symbol.declarations,
+                project,
+                propsParentName,
+              )
             : undefined;
-        return parents?.[0]?.fileName.includes("node_modules")
-          ? []
-          : [{ ...entry, index, parents }];
+        if (parents?.[0]?.fileName.includes("node_modules")) return [];
+        if (entry.variantOnly) {
+          const indices = variantIndices.get(entry.symbol.name) ?? [];
+          indices.push(index);
+          variantIndices.set(entry.symbol.name, indices);
+        }
+        return [{ ...entry, index, parents }];
       });
       // Reuse only compiler-identical symbols and declaration objects from
       // this project snapshot. Do not cache component-specific defaults,
@@ -1045,9 +1134,7 @@ const extractNativeComponents = function* ({
         const entry = propMetadataCache.entries.get(symbol);
         return entry?.declaration === declaration ? entry : undefined;
       });
-      const missingTypes = propEntries.flatMap((entry, i) =>
-        cached[i] ? [] : [{ ...entry, index: i }],
-      );
+      const missingTypes = propEntries.filter((_, index) => !cached[index]);
       const missingDocs = documentedProps.filter(
         ({ index }) => cached[index]?.formatted === undefined,
       );
@@ -1065,11 +1152,16 @@ const extractNativeComponents = function* ({
               ),
             )
           : [];
-      const metadata = [...cached] as (CachedNativePropMetadata | undefined)[];
-      for (const [i, { declaration, index }] of missingTypes.entries()) {
-        metadata[index] = { declaration, type: fresh[i] as NativeType };
-      }
-      const propTypes = metadata.map((entry) => entry!.type);
+      // The first batch results are the uncached types in declaration order.
+      let nextType = 0;
+      const metadata: CachedNativePropMetadata[] = propEntries.map(
+        ({ declaration }, index) =>
+          cached[index] ?? {
+            declaration,
+            type: fresh[nextType++] as NativeType,
+          },
+      );
+      const propTypes = metadata.map((entry) => entry.type);
       const formatted =
         missingDocs.length > 0
           ? yield* sync.all(
@@ -1080,7 +1172,7 @@ const extractNativeComponents = function* ({
           : [];
       for (const [i, { index }] of missingDocs.entries()) {
         metadata[index] = {
-          ...metadata[index]!,
+          ...metadata[index],
           formatted: formatted[i],
           tags: fresh[
             missingTypes.length + i
@@ -1091,7 +1183,7 @@ const extractNativeComponents = function* ({
         };
       }
       for (const [i, { symbol }] of propEntries.entries()) {
-        const entry = metadata[i]!;
+        const entry = metadata[i];
         if (
           entry !== cached[i] &&
           propMetadataCache.writes < MAX_CACHED_NATIVE_PROP_WRITES
@@ -1120,20 +1212,64 @@ const extractNativeComponents = function* ({
           normalizedDeclarationPaths,
         );
       }
+      const formattedTypeAt = (index: number) => {
+        const formatted = metadata[index].formatted;
+        if (formatted === undefined) {
+          throw new Error(
+            `Missing native type for prop "${propEntries[index].symbol.name}"`,
+          );
+        }
+        return formatted;
+      };
       for (const {
+        declaration: propDeclaration,
         index: typeIndex,
         parents: preparedParents,
         symbol: propSymbol,
       } of documentedProps) {
-        const propType = propTypes[typeIndex];
+        if (propSymbol.declarations.length > 1) {
+          // A shared union key can refer to a different alias in each branch.
+          for (const reference of propSymbol.declarations) {
+            const node = reference.resolve(project);
+            if (node) propDeclarations.add(node);
+          }
+        } else {
+          propDeclarations.add(propDeclaration);
+        }
+        const variants = variantIndices.get(propSymbol.name);
+        if (variants && variants[0] !== typeIndex) continue;
+        const propMetadata = metadata[typeIndex];
+        const propType = propMetadata.type;
+        let declarations = propSymbol.declarations;
+        let formattedType = formattedTypeAt(typeIndex);
+        let unionTypes = propType.isUnionType()
+          ? (compoundTypesById.get(propType.id) ?? [])
+          : [];
+        if (variants && variants.length > 1) {
+          // The same key may appear in several, but not all, variants.
+          // Combine it once before applying the user's prop filter.
+          declarations = variants.flatMap(
+            (index) => propEntries[index].symbol.declarations,
+          );
+          const names = new Set(variants.map(formattedTypeAt));
+          if (names.size > 1) {
+            formattedType = [...names].join(" | ");
+            unionTypes = variants.flatMap((index) => {
+              const type = propTypes[index];
+              return type.isUnionType()
+                ? (compoundTypesById.get(type.id) ?? [])
+                : [type];
+            });
+          }
+        }
         const parents =
           preparedParents ??
-          getDeclarationParents(propSymbol, project, propsParentName);
-        const propMetadata = metadata[typeIndex]!;
+          getDeclarationParents(declarations, project, propsParentName);
         const tags = tagsToRecord(propMetadata.tags ?? []);
-        const isRequired = (propSymbol.flags & sync.SymbolFlags.Optional) === 0;
+        const isRequired =
+          !variants && (propSymbol.flags & sync.SymbolFlags.Optional) === 0;
         const runtimeDefaultSource =
-          objectDefaults.get(propSymbol.name) ??
+          assigned.defaults.get(propSymbol.name) ??
           bindingDefaults.get(propSymbol.name);
         const defaultSource =
           runtimeDefaultSource ??
@@ -1153,15 +1289,13 @@ const extractNativeComponents = function* ({
           ...(config.shouldIncludePropTagMap === false ? {} : { tags }),
           type: getDocgenType({
             config,
-            formatted: propMetadata.formatted!,
+            formatted: formattedType,
             isRequired,
             project,
             symbol: propSymbol,
             sync,
-            type: propType,
-            unionTypes: propType.isUnionType()
-              ? (compoundTypesById.get(propType.id) ?? [])
-              : [],
+            type: declarations.length === 1 ? propType : undefined,
+            unionTypes,
           }),
         };
 
@@ -1193,6 +1327,20 @@ const extractNativeComponents = function* ({
     });
   }
 
+  const declaredSymbols = yield* collectDeclaredTypeSymbols(
+    propDeclarations,
+    project,
+    ast,
+    sync,
+  );
+  for (const symbol of declaredSymbols) {
+    addSymbolDependencies(
+      symbol,
+      dependencies,
+      trackedFiles,
+      normalizedDeclarationPaths,
+    );
+  }
   components.sort(
     (left, right) =>
       Number(right.functionDeclaration) - Number(left.functionDeclaration) ||

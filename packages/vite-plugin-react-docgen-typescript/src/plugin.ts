@@ -140,6 +140,7 @@ export function createPlugin(
   backendFactory: DocgenBackendFactory,
 ): Plugin {
   let configRoot = process.cwd();
+  let isWatchBuild = false;
   let storybookPreview = false;
   let fileSelection: ResolvedFileSelection | undefined;
   let fileSystemCacheDirectory: string | null = null;
@@ -805,6 +806,13 @@ export function createPlugin(
     if (isTearingDown || didDispose) {
       return Promise.reject(new Error("Docgen plugin is shutting down"));
     }
+    if (!fileSelection?.hasIncludes) {
+      return Promise.resolve<LogicalUpdateResult>({
+        affectedFiles: new Set(),
+        handled: false,
+        invalidatesLegacyModules: false,
+      });
+    }
     if (input.read) {
       const existing = eventUpdatesByRead.get(input.read);
       if (existing) return existing;
@@ -907,6 +915,18 @@ export function createPlugin(
     });
   };
 
+  const clearTransformState = () => {
+    preparedAnalyses.clear();
+    transformCache.clear();
+    cachedConfigFiles.clear();
+    clearAllTrackedModuleDependencies();
+    transformedModuleFiles.clear();
+    pendingAffectedFiles.clear();
+    eventUpdates.clear();
+    backendInitializationPromise = undefined;
+    projectState = undefined;
+  };
+
   const teardown = () => {
     teardownPromise ??= (async () => {
       if (didDispose) return;
@@ -924,20 +944,12 @@ export function createPlugin(
       devServer = undefined;
       await Promise.allSettled([...hookUpdateTasks, ...legacyListenerTasks]);
       didDispose = true;
-      preparedAnalyses.clear();
-      transformCache.clear();
-      cachedConfigFiles.clear();
-      clearAllTrackedModuleDependencies();
-      transformedModuleFiles.clear();
-      pendingAffectedFiles.clear();
-      eventUpdates.clear();
+      clearTransformState();
       const activeBackend =
         backend ?? (await backendPromise?.catch(() => undefined));
       await disposeBackend(activeBackend);
       backend = undefined;
       backendPromise = undefined;
-      backendInitializationPromise = undefined;
-      projectState = undefined;
     })();
     return teardownPromise;
   };
@@ -970,6 +982,8 @@ export function createPlugin(
         );
       }
       configRoot = resolvedConfig?.root ?? process.cwd();
+      isWatchBuild =
+        resolvedConfig?.command === "build" && !!resolvedConfig.build?.watch;
       storybookPreview =
         resolvedConfig?.plugins?.some(
           ({ name }) => name === "storybook:strip-hmr-boundary-plugin",
@@ -1006,6 +1020,7 @@ export function createPlugin(
       }
     },
     configureServer(server) {
+      if (!fileSelection?.hasIncludes) return;
       devServer = server;
       dependencyUnlinkHandler = (fileName) => {
         const dependency = normalizeBoundaryPath(fileName);
@@ -1374,10 +1389,18 @@ export function createPlugin(
       });
     },
     async closeBundle() {
+      if (!isWatchBuild) await teardown();
+    },
+    async closeWatcher() {
       await teardown();
     },
     async buildEnd() {
-      await teardown();
+      if (!isWatchBuild) return teardown();
+      // Watch rebuilds reuse the plugin, but type-only edits can leave the
+      // component source unchanged. Discard the previous program and results.
+      revision += 1;
+      clearTransformState();
+      await backend?.reset({ revision });
     },
   };
 }
