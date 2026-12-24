@@ -139,7 +139,7 @@ function createComponentCode(
 
   const statements: string[] = [];
 
-  if (options.setDisplayName) {
+  if (options.setDisplayName && !componentDoc.useRuntimeDisplayName) {
     statements.push(
       `// @ts-ignore\n${targetExpression}.displayName = ${JSON.stringify(componentDoc.displayName)};`,
     );
@@ -148,6 +148,15 @@ function createComponentCode(
   statements.push(
     `// @ts-ignore\n${targetExpression}.__docgenInfo = ${serializeComponentDoc(componentDoc, options)};`,
   );
+
+  if (componentDoc.useRuntimeDisplayName) {
+    const name = `${targetExpression}.displayName`;
+    const metadataName = `${targetExpression}.__docgenInfo.displayName`;
+    statements.push(
+      `// @ts-ignore\nif (typeof ${name} === "string") ${metadataName} = ${name};` +
+        (options.setDisplayName ? ` else ${name} = ${metadataName};` : ""),
+    );
+  }
 
   return `try {\n${indentBlock(statements.join("\n"))}\n} catch (__react_docgen_typescript_loader_error) {}`;
 }

@@ -9,11 +9,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AnalyzeResult, DocgenBackend } from "../docgen/backend";
 import { createLegacyBackendFactory } from "../docgen/legacyBackend";
+import { createNativeBackendFactory } from "../docgen/nativeBackend";
+import { createPlugin } from "../plugin";
 import { resolveFileSelection } from "../utils/fileSelection";
 import type { Options } from "../utils/options";
+import { runTransformHook } from "./support/pluginHooks";
 
 const componentSource = `declare namespace JSX { interface Element {} }
 import type { LeftProps } from "./Left";
@@ -23,6 +26,101 @@ export const Component = (_props: LeftProps & RightProps & AmbientProps): JSX.El
 `;
 const sharedSource = (description: string) =>
   `export interface SharedProps {\n /** ${description} */\n tone: "base" | "quiet";\n }`;
+
+it("refreshes only native consumers of a physical file imported via multiple symlinks", async ({
+  onTestFinished,
+}) => {
+  const root = realpathSync.native(
+    mkdtempSync(path.join(tmpdir(), "vite-rdt-native-links-")),
+  );
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const shared = path.join(root, "shared");
+  const src = path.join(root, "src");
+  mkdirSync(shared);
+  mkdirSync(src);
+  const props = path.join(shared, "props.ts");
+  writeFileSync(props, "export interface Props { size: string }");
+  const files = ["Left", "Right", "Unrelated"].map((name) => {
+    const id = path.join(src, `${name}.tsx`);
+    const linked = name !== "Unrelated";
+    const source = linked
+      ? `import type { Props } from "./${name}/props"; export const ${name} = (_: Props) => null;`
+      : "export const Unrelated = (_: { own: boolean }) => null;";
+    if (linked) symlinkSync(shared, path.join(src, name), "junction");
+    writeFileSync(id, source);
+    return { id, source, linked };
+  });
+  writeFileSync(
+    path.join(root, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: { jsx: "preserve", types: [] },
+      include: ["src"],
+    }),
+  );
+  const config = { docgenMode: "native" } as const;
+  const plugin = createPlugin(
+    config,
+    createNativeBackendFactory(config, {
+      loadAst: () => import("typescript71/ast"),
+      loadSync: () => import("typescript71/sync"),
+    }),
+  );
+  const context = {
+    warn: vi.fn(),
+    addWatchFile: vi.fn(),
+    environment: {
+      moduleGraph: { getModulesByFile: (id: string) => new Set([{ id }]) },
+    },
+  };
+  const check = async (type?: string) => {
+    for (const { id, source, linked } of files) {
+      const result = await runTransformHook(plugin, context, source, id);
+      if (!result || typeof result === "string")
+        throw new Error(`Missing docgen metadata for ${id}`);
+      if (linked && !type) expect(result.code).toContain('"props":{}');
+      else
+        expect(result.code).toContain(
+          `"type":{"name":"${linked ? type : "boolean"}"}`,
+        );
+    }
+  };
+  try {
+    if (
+      typeof plugin.configResolved !== "function" ||
+      typeof plugin.hotUpdate !== "function"
+    )
+      throw new Error("Missing plugin hooks");
+    await plugin.configResolved.call(
+      context as never,
+      { command: "serve", root } as never,
+    );
+    await check("string");
+    expect(context.addWatchFile).toHaveBeenCalledWith(
+      props.replaceAll("\\", "/"),
+    );
+    const consumers = files
+      .filter(({ linked }) => linked)
+      .map(({ id }) => ({ id }));
+    for (const [timestamp, type, size] of [
+      [1, "update", "number"],
+      [2, "delete", undefined],
+      [3, "create", "bigint"],
+    ] as const) {
+      if (type === "delete") rmSync(props);
+      else writeFileSync(props, `export interface Props { size: ${size} }`);
+      const modules = await plugin.hotUpdate.call(
+        context as never,
+        { file: props, modules: [], timestamp, type } as never,
+      );
+      expect(modules).toEqual(consumers);
+      await check(size);
+    }
+    expect(context.warn).not.toHaveBeenCalled();
+  } finally {
+    if (typeof plugin.closeBundle === "function")
+      await plugin.closeBundle.call(context as never);
+  }
+});
 
 const createFixture = () => {
   const temporaryRoot = mkdtempSync(path.join(tmpdir(), "vite-rdt-canonical-"));

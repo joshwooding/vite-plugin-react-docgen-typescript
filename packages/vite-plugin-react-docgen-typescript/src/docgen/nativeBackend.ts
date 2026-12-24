@@ -721,6 +721,7 @@ const getComponentAssignments = (
   ast: NativeAstModule,
 ) => {
   let displayName: string | undefined;
+  let useRuntimeDisplayName = false;
   const defaults = new Map<string, string>();
   const visit = (node: NativeNode): void => {
     // A function body can contain another binding with the same name.
@@ -741,11 +742,19 @@ const getComponentAssignments = (
         ast.isNonNullExpression(expression)
       )
         expression = expression.expression;
-      if (
-        propertyName === "displayName" &&
-        ast.isStringLiteralLikeNode(expression)
-      ) {
-        displayName = expression.text;
+      if (propertyName === "displayName") {
+        // Nested assignments may be conditional or refer to a shadowed binding.
+        // Only a direct module-level assignment establishes a static name.
+        if (
+          ast.isExpressionStatement(node.parent) &&
+          node.parent.parent === sourceFile &&
+          ast.isStringLiteralLikeNode(expression)
+        ) {
+          displayName = expression.text;
+          useRuntimeDisplayName = false;
+        } else {
+          useRuntimeDisplayName = true;
+        }
       } else if (
         propertyName === "defaultProps" &&
         ast.isObjectLiteralExpression(expression)
@@ -763,7 +772,7 @@ const getComponentAssignments = (
     node.forEachChild(visit);
   };
   visit(sourceFile);
-  return { defaults, displayName };
+  return { defaults, displayName, useRuntimeDisplayName };
 };
 
 const shouldIncludeProp = (
@@ -806,6 +815,7 @@ const addSymbolDependencies = (
 // Follow the written references as well, including any intermediate re-exports.
 const collectDeclaredTypeSymbols = function* (
   declarations: ReadonlySet<NativeNode>,
+  interfaces: ReadonlySet<NativeSymbol>,
   project: NativeProject,
   ast: NativeAstModule,
   sync: NativeSyncModule,
@@ -813,6 +823,7 @@ const collectDeclaredTypeSymbols = function* (
   const names = new Set<NativeNode>();
   const visit = (node: NativeNode): void => {
     if (ast.isTypeReferenceNode(node)) names.add(node.typeName);
+    if (ast.isTypeQueryNode(node)) names.add(node.exprName);
     if (ast.isImportTypeNode(node) && node.qualifier) names.add(node.qualifier);
     node.forEachChild(visit);
   };
@@ -826,8 +837,87 @@ const collectDeclaredTypeSymbols = function* (
       visit(declaration.type);
   }
 
+  // The checker already followed base interfaces. Inspect just their written
+  // type arguments, which may have been reduced to primitives (Base<Size>).
+  for (const symbol of interfaces) {
+    for (const reference of symbol.declarations) {
+      const declaration = reference.resolve(project);
+      if (!declaration || !ast.isInterfaceDeclaration(declaration)) continue;
+      for (const clause of declaration.heritageClauses ?? []) {
+        for (const base of clause.types) {
+          for (const argument of base.typeArguments ?? []) visit(argument);
+        }
+      }
+    }
+  }
+
   const seen = new Set<NativeSymbol>();
   const { checker } = project;
+  const resolveAlias = function* (alias: NativeSymbol) {
+    const resolve =
+      checker.getImmediateAliasedSymbol ?? checker.getAliasedSymbol;
+    const node = resolveDeclaration(alias, project);
+    const owner =
+      node && ast.isImportSpecifier(node)
+        ? node.parent.parent.parent
+        : node && ast.isExportSpecifier(node)
+          ? node.parent.parent
+          : undefined;
+    if (
+      !owner ||
+      !(ast.isImportDeclaration(owner) || ast.isExportDeclaration(owner)) ||
+      !owner.moduleSpecifier
+    ) {
+      return yield* resolve.gen(alias);
+    }
+
+    // An export * has no alias of its own. The checker jumps straight to
+    // the next declaration, but redirecting an intervening module matters.
+    const [target, entry] = yield* sync.all(
+      resolve.gen(alias),
+      checker.getSymbolAtLocation.gen(owner.moduleSpecifier),
+    );
+    if (!entry || !target) return target;
+    const visited = new Set<NativeSymbol>();
+    let modules = [entry];
+    while (modules.length > 0) {
+      const stars: NativeNode[] = [];
+      for (const module of modules) {
+        if (visited.has(module)) continue;
+        visited.add(module);
+        if (
+          target.declarations.some(
+            ({ path }) => path === module.declarations[0]?.path,
+          )
+        )
+          continue;
+        seen.add(module);
+        const source = resolveDeclaration(module, project);
+        if (!source || !ast.isSourceFile(source)) continue;
+        for (const statement of source.statements) {
+          if (
+            ast.isExportDeclaration(statement) &&
+            !statement.exportClause &&
+            statement.moduleSpecifier
+          )
+            stars.push(statement.moduleSpecifier);
+        }
+      }
+      if (!stars.length) break;
+      // Follow only the branches that actually supply this symbol.
+      const candidates = (yield* checker.getSymbolAtLocation.gen(stars)).filter(
+        (symbol): symbol is NativeSymbol => !!symbol && !visited.has(symbol),
+      );
+      if (!candidates.length) break;
+      const members = yield* sync.all(
+        ...candidates.map((module) =>
+          checker.getMemberInModuleExports.gen(module, target.name),
+        ),
+      );
+      modules = candidates.filter((_, index) => members[index] === target);
+    }
+    return target;
+  };
   while (names.size > 0) {
     let symbols = yield* checker.getSymbolAtLocation.gen([...names]);
     names.clear();
@@ -845,11 +935,7 @@ const collectDeclaredTypeSymbols = function* (
         }
       }
       if (!aliases.length) break;
-      const resolveAlias =
-        checker.getImmediateAliasedSymbol ?? checker.getAliasedSymbol;
-      symbols = yield* sync.all(
-        ...aliases.map((symbol) => resolveAlias.gen(symbol)),
-      );
+      symbols = yield* sync.all(...aliases.map(resolveAlias));
     }
   }
   return seen;
@@ -890,6 +976,7 @@ const addTypeDependencies = function* (
   trackedFiles: ReadonlySet<string>,
   normalizedDeclarationPaths: Map<string, string>,
   typeArgumentCache: NativeTypeArgumentCache,
+  interfaces: Set<NativeSymbol>,
 ): NativeRequestGenerator<void> {
   let pendingTypes = [...initialTypes];
 
@@ -952,6 +1039,8 @@ const addTypeDependencies = function* (
     }
 
     for (const symbol of symbols) {
+      if (symbol && symbol.flags & sync.SymbolFlags.Interface)
+        interfaces.add(symbol);
       addSymbolDependencies(
         symbol,
         dependencies,
@@ -1016,6 +1105,7 @@ const extractNativeComponents = function* ({
   const compoundTypesById = new Map<number, readonly NativeType[]>();
   const dependencies = new Set<string>([normalizeBoundaryPath(fileName)]);
   const propDeclarations = new Set<NativeNode>();
+  const interfaces = new Set<NativeSymbol>();
   const seenDependencyTypes = new Set<number>();
   const normalizedDeclarationPaths = new Map<string, string>();
   const moduleSymbol = yield* checker.getSymbolOfSourceFile.gen(fileName);
@@ -1079,9 +1169,10 @@ const extractNativeComponents = function* ({
     );
     const visibleName = componentTags.visibleName;
     const assigned = getComponentAssignments(sourceFile, targetExpression, ast);
+    const explicitName =
+      resolvedDisplayName || (typeof visibleName === "string" && visibleName);
     const displayName =
-      resolvedDisplayName ||
-      (typeof visibleName === "string" && visibleName) ||
+      explicitName ||
       assigned.displayName ||
       (exportSymbol.name === "default"
         ? getDefaultComponentName(sourceFile.fileName)
@@ -1202,6 +1293,7 @@ const extractNativeComponents = function* ({
         trackedFiles,
         normalizedDeclarationPaths,
         propMetadataCache.typeArguments,
+        interfaces,
       );
 
       for (const { symbol } of propEntries) {
@@ -1316,6 +1408,9 @@ const extractNativeComponents = function* ({
       component: {
         description: normalizeDocumentation(componentDocumentation),
         displayName,
+        ...(!explicitName && assigned.useRuntimeDisplayName
+          ? { useRuntimeDisplayName: true }
+          : {}),
         filePath: toTypeScriptPath(sourceFile.fileName),
         methods: [],
         props,
@@ -1329,6 +1424,7 @@ const extractNativeComponents = function* ({
 
   const declaredSymbols = yield* collectDeclaredTypeSymbols(
     propDeclarations,
+    interfaces,
     project,
     ast,
     sync,
@@ -1394,6 +1490,8 @@ const createNativeBackend = async (
     "defaultLibrary" | "externalLibrary" | "project"
   >();
   const projectByFile = new Map<string, NativeProject>();
+  const sourceAliases = new Map<string, Set<string>>();
+  const deletedAliases = new Map<string, Set<string>>();
   let cachedProjectState: BackendProjectState = {
     configFiles: [],
     docgenFiles: [],
@@ -1442,6 +1540,8 @@ const createNativeBackend = async (
     projects = [];
     propMetadataByProject = new WeakMap();
     projectByFile.clear();
+    sourceAliases.clear();
+    deletedAliases.clear();
     sourceFileClassifications.clear();
   };
 
@@ -1451,6 +1551,7 @@ const createNativeBackend = async (
     docgenFiles.clear();
     trackedFiles.clear();
     projectByFile.clear();
+    sourceAliases.clear();
     if (configPath) configFiles.add(configPath);
     const seenSourceFiles = new Set<string>();
 
@@ -1468,6 +1569,17 @@ const createNativeBackend = async (
       }[] = [];
       for (const projectFile of projectFiles) {
         const normalizedFile = normalizeBoundaryPath(projectFile);
+        // Vite watches physical files, but TypeScript keys its snapshot by
+        // the import paths, including each symlink to the same declaration.
+        if (
+          projectFile !== normalizedFile &&
+          projectFile !== toTypeScriptPath(normalizedFile)
+        ) {
+          const aliases =
+            sourceAliases.get(normalizedFile) ?? new Set<string>();
+          aliases.add(projectFile);
+          sourceAliases.set(normalizedFile, aliases);
+        }
         seenSourceFiles.add(normalizedFile);
         if (!projectByFile.has(normalizedFile)) {
           projectByFile.set(normalizedFile, project);
@@ -1863,8 +1975,13 @@ const createNativeBackend = async (
     }
     await initializeProgramState();
     if (!api) return { revision: change.revision, status: "ignored" };
+    const aliases =
+      sourceAliases.get(changedFile) ?? deletedAliases.get(changedFile);
     const fileChanges = {
-      [change.kind === "change" ? "changed" : `${change.kind}d`]: [changedFile],
+      [change.kind === "change" ? "changed" : `${change.kind}d`]: [
+        changedFile,
+        ...(aliases ?? []),
+      ],
     } as NativeFileChanges;
 
     if (snapshot) {
@@ -1913,6 +2030,11 @@ const createNativeBackend = async (
     }
     propMetadataByProject = new WeakMap();
     synchronizeProjectState();
+    // A deleted import drops out of the new snapshot, but TypeScript still
+    // needs its logical paths when the file is recreated.
+    if (change.kind === "delete" && aliases)
+      deletedAliases.set(changedFile, aliases);
+    else deletedAliases.delete(changedFile);
 
     return trackedFiles.has(changedFile) || change.kind === "delete"
       ? {

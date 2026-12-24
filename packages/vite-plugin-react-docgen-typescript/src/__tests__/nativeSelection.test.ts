@@ -38,36 +38,80 @@ it.each([
 it.each([
   {
     name: "an imported primitive",
-    annotation: "size: Size",
-    from: "./types",
+    source:
+      'import type { Size } from "./types"; export const Button = (_: { size: Size }) => null;',
     before: '"type":{"name":"string"}',
     after: '"type":{"name":"number"}',
   },
   {
     name: "a re-exported optional union",
-    annotation: "tone?: Tone",
-    from: "./public",
+    source:
+      'import type { Tone } from "./public"; export const Button = (_: { tone?: Tone }) => null;',
+    watched: ["public.ts"],
     before: "blue",
     after: "green",
   },
+  {
+    name: "an imported value in a type query",
+    source:
+      'import type { sizes } from "./types"; export const Button = (_: { size: typeof sizes[number] }) => null;',
+    before: "small",
+    after: "large",
+  },
+  {
+    name: "an inherited generic argument",
+    source: `import type { Size } from "./types";
+interface Base<T> { size: T }
+interface Shared extends Base<Size> {}
+interface Props extends Shared {}
+export const Button = (_: Props) => null;`,
+    before: '"type":{"name":"string"}',
+    after: '"type":{"name":"number"}',
+  },
+  {
+    name: "a redirected wildcard re-export",
+    source:
+      'import type { Size } from "./bridge"; export const Button = (_: { size: Size }) => null;',
+    edit: "bridge.ts",
+    watched: ["bridge.ts"],
+    before: '"type":{"name":"string"}',
+    after: '"type":{"name":"number"}',
+  },
+  {
+    name: "a redirected intermediate wildcard re-export",
+    source:
+      'import type { Size as Width } from "./barrel"; export const Button = (_: { size: Width }) => null;',
+    edit: "bridge.ts",
+    watched: ["barrel.ts", "bridge.ts"],
+    before: '"type":{"name":"string"}',
+    after: '"type":{"name":"number"}',
+  },
 ])(
   "refreshes $name on TypeScript 7",
-  async ({ annotation, from, before, after }) => {
+  async ({ source, before, after, edit = "types.ts", watched = [] }) => {
     const root = normalizeBoundaryPath(
       mkdtempSync(path.join(tmpdir(), "vite-rdt-alias-")),
     );
     const component = path.join(root, "Button.tsx");
-    const types = path.join(root, "types.ts");
-    const source = `import type { Size, Tone } from "${from}";
-export const Button = (_: { ${annotation} }) => null;`;
+    const editedFile = path.join(root, edit);
     writeFileSync(component, source);
     writeFileSync(
-      types,
-      'export type Size = string; export type Tone = "red" | "blue";',
+      path.join(root, "types.ts"),
+      'export type Size = string; export type Tone = "red" | "blue"; export const sizes = ["small", "medium"] as const;',
     );
     writeFileSync(
       path.join(root, "public.ts"),
       'export type { Size, Tone } from "./types";',
+    );
+    writeFileSync(path.join(root, "bridge.ts"), 'export * from "./types";');
+    writeFileSync(
+      path.join(root, "barrel.ts"),
+      'export * from "./bridge"; export * from "./other";',
+    );
+    writeFileSync(path.join(root, "other.ts"), "export type Other = boolean;");
+    writeFileSync(
+      path.join(root, "replacement.ts"),
+      "export type Size = number;",
     );
     writeFileSync(
       path.join(root, "tsconfig.json"),
@@ -113,22 +157,24 @@ export const Button = (_: { ${annotation} }) => null;`;
         { command: "serve", root } as never,
       );
       expect(await transform()).toContain(before);
-      expect(context.addWatchFile).toHaveBeenCalledWith(
-        types.replaceAll("\\", "/"),
-      );
-      if (from === "./public") {
+      for (const file of ["types.ts", ...watched]) {
         expect(context.addWatchFile).toHaveBeenCalledWith(
-          path.join(root, "public.ts").replaceAll("\\", "/"),
+          path.join(root, file).replaceAll("\\", "/"),
         );
       }
+      expect(context.addWatchFile).not.toHaveBeenCalledWith(
+        path.join(root, "other.ts").replaceAll("\\", "/"),
+      );
 
       const change =
-        'export type Size = number; export type Tone = "red" | "green";';
-      writeFileSync(types, change);
+        edit === "bridge.ts"
+          ? 'export * from "./replacement";'
+          : 'export type Size = number; export type Tone = "red" | "green"; export const sizes = ["large", "medium"] as const;';
+      writeFileSync(editedFile, change);
       const modules = await plugin.hotUpdate.call(
         context as never,
         {
-          file: types,
+          file: editedFile,
           modules: [],
           timestamp: 1,
           type: "update",

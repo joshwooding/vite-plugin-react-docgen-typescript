@@ -59,6 +59,7 @@ type ProjectServiceOpenFileState = {
 
 interface CompilerProject {
   compilerOptions: CompilerOptions;
+  projectReferences?: readonly ProjectReference[];
   rootFiles: string[];
   watchOptions?: WatchOptions;
 }
@@ -179,38 +180,29 @@ const resolveReferencedProjectMetadata = (
   projectReferences?: readonly ProjectReference[],
 ) => {
   const references = new Map<string, CompilerProject>();
-  const pendingProjectReferences = [...(projectReferences ?? [])];
-
-  while (pendingProjectReferences.length > 0) {
-    const projectReference = pendingProjectReferences.pop();
-
-    if (!projectReference) {
-      continue;
-    }
-
+  const visited = new Set<string>();
+  const visit = (projectReference: ProjectReference) => {
     const referencedConfigPath = path.resolve(
       typescriptModule.resolveProjectReferencePath(projectReference),
     );
-
-    if (references.has(referencedConfigPath)) {
-      continue;
-    }
+    if (visited.has(referencedConfigPath)) return;
+    visited.add(referencedConfigPath);
 
     const parsedReferencedConfig = getTSConfigFile(
       typescriptModule,
       referencedConfigPath,
     );
 
+    // Visit dependencies before their parents even when a solution lists both.
+    parsedReferencedConfig.projectReferences?.forEach(visit);
     references.set(referencedConfigPath, {
       compilerOptions: { ...defaults, ...parsedReferencedConfig.options },
+      projectReferences: parsedReferencedConfig.projectReferences,
       rootFiles: resolveProjectFilesFromParsedConfig(parsedReferencedConfig),
       watchOptions: parsedReferencedConfig.watchOptions,
     });
-
-    pendingProjectReferences.push(
-      ...(parsedReferencedConfig.projectReferences ?? []),
-    );
-  }
+  };
+  projectReferences?.forEach(visit);
 
   return references;
 };
@@ -263,15 +255,17 @@ const resolveTypescriptProject = async (
     : await discoverDocgenFilesFromGlobs(rootDir, fileSelection);
   const rootProject = {
     compilerOptions,
+    projectReferences: parsedConfig?.projectReferences,
     rootFiles,
     watchOptions: parsedConfig?.watchOptions,
   };
   const roots: TypescriptProject["roots"] = new Map();
   // Give a referenced project's roots precedence over broad parent includes.
   // Keep TypeScript's original paths for source file lookups.
-  for (const owner of [rootProject, ...references.values()]) {
+  for (const owner of [...references.values(), rootProject]) {
     for (const fileName of owner.rootFiles) {
-      roots.set(normalizeBoundaryPath(fileName), { owner, fileName });
+      const physical = normalizeBoundaryPath(fileName);
+      if (!roots.has(physical)) roots.set(physical, { owner, fileName });
     }
   }
   const projectFiles = [...roots.keys()].sort();
@@ -312,6 +306,12 @@ const createProgram = async (
     project.compilerOptions,
     ts.sys,
   );
+  // TS 4.3–6 also honors the watch host's source redirect hook on compiler
+  // hosts. Read each reference with its own options before any declarations
+  // are built, and keep following source edits after a solution build.
+  if (project.projectReferences?.length) {
+    Object.assign(host, { useSourceOfProjectReferenceRedirect: () => true });
+  }
   const getSourceFile = host.getSourceFile;
   // Keep a separate checker per project, but let TypeScript share compatible
   // declaration files (notably lib.dom and React) across this set of builds.
@@ -349,7 +349,7 @@ const createProgram = async (
     host,
     oldProgram,
     undefined,
-    undefined,
+    project.projectReferences,
   );
   // A retained compiler host must not keep the previous builder alive.
   host.getSourceFile = getSourceFile;
@@ -473,9 +473,12 @@ const startWatch = async (
       ts.createSemanticDiagnosticsBuilderProgram,
       undefined,
       reportWatchStatus,
-      undefined,
+      project.projectReferences,
       project.watchOptions,
     );
+    if (project.projectReferences?.length) {
+      host.useSourceOfProjectReferenceRedirect = () => true;
+    }
 
     host.afterProgramCreate = (program) => {
       onProgramCreatedOrUpdated(program.getProgram());
@@ -1094,6 +1097,7 @@ const createLegacyBackend = async (
       ...nextProject.configFiles,
     ]);
     const nextTrackedFiles = new Set(nextProject.projectFiles);
+    const visitedReferences = new Set<string>();
     const activePrograms = serviceProgram
       ? [serviceProgram]
       : programs.values();
@@ -1108,7 +1112,9 @@ const createLegacyBackend = async (
       ];
       while (pendingReferences.length > 0) {
         const reference = pendingReferences.pop();
-        if (!reference) continue;
+        if (!reference || visitedReferences.has(reference.sourceFile.fileName))
+          continue;
+        visitedReferences.add(reference.sourceFile.fileName);
         nextConfigFiles.add(reference.sourceFile.fileName);
         for (const fileName of reference.commandLine.fileNames) {
           nextTrackedFiles.add(fileName);
@@ -1156,8 +1162,9 @@ const createLegacyBackend = async (
   const sourcePathsFor = (file: string) => [file, ...(aliases.get(file) ?? [])];
 
   const isWatchFileCurrent = (changedFile: string) => {
-    if (!existsSync(changedFile)) return true;
-    const source = readFileSync(changedFile, "utf-8");
+    // Compare the same decoded text as the watch compiler, including BOM removal.
+    const source = typescriptModule?.sys.readFile(changedFile);
+    if (source === undefined) return true;
     const paths = sourcePathsFor(changedFile);
     for (const program of programs.values()) {
       for (const fileName of paths) {
