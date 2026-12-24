@@ -135,6 +135,10 @@ export const collectUnresolvedRelativeDependencies = (
   return [...unresolved].sort();
 };
 
+// Only Vite 6 and later have environments
+const getBuildName = (context: { environment?: { name: string } }) =>
+  context.environment?.name ?? "default";
+
 export function createPlugin(
   config: Options,
   backendFactory: DocgenBackendFactory,
@@ -158,6 +162,7 @@ export function createPlugin(
   let legacyUnlinkHandler: ((fileName: string) => void) | undefined;
   let dependencyUnlinkHandler: ((fileName: string) => void) | undefined;
   let teardownPromise: Promise<void> | undefined;
+  const activeBuilds = new Set<string>();
   const disposedBackends = new WeakSet<DocgenBackend>();
 
   const eventUpdatesByRead = new WeakMap<
@@ -954,10 +959,26 @@ export function createPlugin(
     return teardownPromise;
   };
 
+  // Vite can use one plugin instance for several builds, such as one for each
+  // environment of an app build, so a new one undoes a teardown.
+  const reopen = async () => {
+    if (!teardownPromise) return;
+    await teardownPromise;
+    teardownPromise = undefined;
+    isTearingDown = false;
+    didDispose = false;
+  };
+
+  const finishBuild = async (buildName: string) => {
+    activeBuilds.delete(buildName);
+    if (activeBuilds.size === 0) await teardown();
+  };
+
   return {
     enforce: "pre",
     name: "vite:react-docgen-typescript",
     async configResolved(resolvedConfig?: ResolvedConfig) {
+      await reopen();
       const pluginContext = this as unknown as {
         warn?: (message: string) => void;
       };
@@ -1018,6 +1039,10 @@ export function createPlugin(
       if (resolvedConfig?.command === "build" && fileSelection.hasIncludes) {
         await initializeBackend();
       }
+    },
+    async buildStart() {
+      activeBuilds.add(getBuildName(this));
+      await reopen();
     },
     configureServer(server) {
       if (!fileSelection?.hasIncludes) return;
@@ -1389,13 +1414,14 @@ export function createPlugin(
       });
     },
     async closeBundle() {
-      if (!isWatchBuild) await teardown();
+      if (!isWatchBuild) await finishBuild(getBuildName(this));
     },
     async closeWatcher() {
+      activeBuilds.clear();
       await teardown();
     },
     async buildEnd() {
-      if (!isWatchBuild) return teardown();
+      if (!isWatchBuild) return finishBuild(getBuildName(this));
       // Watch rebuilds reuse the plugin, but type-only edits can leave the
       // component source unchanged. Discard the previous program and results.
       revision += 1;
