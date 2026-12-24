@@ -33,6 +33,28 @@ const nativeLoaders: NativeBackendLoaders = {
   loadSync: () => import("typescript71/sync"),
 };
 
+const recordBatchSizes = (batchSizes: number[]): NativeBackendLoaders => ({
+  loadAst: nativeLoaders.loadAst,
+  async loadSync() {
+    const sync = await nativeLoaders.loadSync();
+    const API = new Proxy(sync.API, {
+      construct(target, argumentsList) {
+        const api = Reflect.construct(target, argumentsList) as object;
+        const instrumentedApi = api as {
+          batch(...requestGenerators: unknown[]): unknown;
+        };
+        const originalBatch = instrumentedApi.batch.bind(instrumentedApi);
+        instrumentedApi.batch = (...requestGenerators) => {
+          batchSizes.push(requestGenerators.length);
+          return originalBatch(...requestGenerators);
+        };
+        return api;
+      },
+    });
+    return { ...sync, API };
+  },
+});
+
 const temporaryDirectories: string[] = [];
 
 afterEach(() => {
@@ -974,6 +996,145 @@ export const Component = (_props: Props) => null;
     }
   });
 
+  it("reuses inherited prop types per project and snapshot in bulk analysis", async () => {
+    const projects = ["First", "Second"];
+    const attributes = Array.from(
+      { length: 64 },
+      (_, index) => `attr${index}?: string;`,
+    );
+    const declaration = "node_modules/buttons/index.d.ts";
+    const props = (type: string) =>
+      `import type { ButtonProps } from "buttons";
+export interface Props extends ButtonProps { value: ${type} }`;
+    const files: Record<string, string> = {
+      [declaration]: `export interface ButtonProps { ${attributes.join("\n")} }`,
+      "props.ts": props("string"),
+    };
+    for (const project of projects) {
+      files[`${project}/tsconfig.json`] = JSON.stringify({
+        compilerOptions: {
+          composite: true,
+          jsx: "preserve",
+          module: "ESNext",
+          moduleResolution: "Bundler",
+        },
+        include: ["*.tsx", "../props.ts"],
+      });
+      for (let index = 0; index < 16; index++) {
+        const name = `${project}${index}`;
+        files[`${project}/${name}.tsx`] =
+          `import type { Props } from "../props";
+export const ${name} = (_props: Props) => null;`;
+      }
+    }
+    const fixture = createFixture(files);
+    writeFileSync(
+      fixture.tsconfigPath,
+      JSON.stringify({
+        files: [],
+        references: projects.map((name) => ({ path: `./${name}` })),
+      }),
+    );
+    const inputs = Object.entries(files)
+      .filter(([file]) => file.endsWith(".tsx"))
+      .map(([file, source]) => ({
+        fileName: normalizeBoundaryPath(path.join(fixture.root, file)),
+        source,
+      }));
+    const dependency = normalizeBoundaryPath(
+      path.join(fixture.root, declaration),
+    );
+    const controls: InternalBenchmarkControls = {
+      collectNativeRequestProfile: true,
+    };
+    const sizes: number[] = [];
+    const backend = await createBackend(
+      fixture,
+      { __benchmark: controls },
+      recordBatchSizes(sizes),
+    );
+    const checkBatch = async (revision: number, type: string) => {
+      if (!backend.analyzeMany)
+        throw new Error("Expected native batch analysis");
+      controls.resetNativeRequestProfile?.();
+      sizes.length = 0;
+      const results = await backend.analyzeMany(
+        inputs.map((input) => ({ ...input, revision })),
+      );
+      expect(results).toHaveLength(inputs.length);
+      for (const [index, result] of results.entries()) {
+        expect(result.status).toBe("ok");
+        if (result.status !== "ok") continue;
+        expect(result.dependencies).toContain(dependency);
+        const component = result.components[0];
+        expect(component.displayName).toBe(
+          path.basename(inputs[index].fileName, ".tsx"),
+        );
+        expect(Object.keys(component.props)).toEqual(["value"]);
+        expect(component.props.value.type.name).toBe(type);
+      }
+      const profile = controls.getNativeRequestProfile?.() as {
+        logicalMethods: Record<string, number>;
+      };
+      // Allow one type lookup per inherited attribute per project, plus
+      // the component and visible prop for each file.
+      expect(
+        profile.logicalMethods.getTypeOfSymbolAtLocation,
+      ).toBeLessThanOrEqual(
+        projects.length * attributes.length + inputs.length * 2,
+      );
+      // One representative per project, then bounded batches of wide props.
+      expect(sizes).toEqual([2, 16, 14]);
+    };
+    try {
+      await backend.initialize();
+      await checkBatch(1, "string");
+      const fileName = path.join(fixture.root, "props.ts");
+      const source = props("number");
+      writeFileSync(fileName, source);
+      await backend.update({
+        affectedComponentFiles: inputs.map((input) => input.fileName),
+        change: { fileName, kind: "change", revision: 2, source },
+      });
+      await checkBatch(2, "number");
+    } finally {
+      await backend.dispose();
+    }
+  });
+
+  it("keeps source overrides and revisions separate when a batch repeats a path", async () => {
+    const source = "export const Button = (_props: { value: string }) => null;";
+    const fixture = createFixture({ "Button.tsx": source });
+    const fileName = normalizeBoundaryPath(
+      path.join(fixture.root, "Button.tsx"),
+    );
+    const backend = await createBackend(fixture);
+    try {
+      const inputs = Array.from({ length: 8 }, (_, index) => ({
+        fileName,
+        revision: index + 1,
+        source: index === 0 ? source.replace("string", "number") : source,
+      }));
+      const results = await backend.analyzeMany?.(inputs);
+      expect(results).toHaveLength(inputs.length);
+      for (const [index, input] of inputs.entries()) {
+        expect(results?.[index]).toMatchObject({
+          revision: input.revision,
+          status: "ok",
+          components: [
+            {
+              props: {
+                value: { type: { name: index === 0 ? "number" : "string" } },
+              },
+            },
+          ],
+        });
+      }
+    } finally {
+      await backend.dispose();
+    }
+  });
+
   it("interleaves bulk component analysis through batched transport", async () => {
     const fixture = createFixture({
       "First.tsx": `interface Props { label: string }
@@ -1021,59 +1182,64 @@ export const Second = (_props: Props) => null;
     }
   });
 
-  it("chunks native bulk analysis at 256 files", async () => {
-    const files = Object.fromEntries(
-      Array.from({ length: 257 }, (_, index) => [
-        `Component${index}.tsx`,
-        `interface Props${index} { value: string }
+  it.each([
+    {
+      scenario: "plain props",
+      options: {},
+      expected: [1, 48, 48, 48, 48, 48, 16],
+    },
+    {
+      scenario: "custom prop filter",
+      options: { propFilter: () => true },
+      expected: [256, 1],
+    },
+    {
+      scenario: "custom name resolver",
+      options: { componentNameResolver: () => undefined },
+      expected: [256, 1],
+    },
+  ])(
+    "bounds native batches without excessive round trips for $scenario",
+    async ({ options, expected }) => {
+      const files = Object.fromEntries(
+        Array.from({ length: 257 }, (_, index) => [
+          `Component${index}.tsx`,
+          `interface Props${index} { value: string }
 export const Component${index} = (_props: Props${index}) => null;
 `,
-      ]),
-    );
-    const fixture = createFixture(files);
-    const batchSizes: number[] = [];
-    const instrumentedLoaders: NativeBackendLoaders = {
-      loadAst: nativeLoaders.loadAst,
-      async loadSync() {
-        const sync = await nativeLoaders.loadSync();
-        const API = new Proxy(sync.API, {
-          construct(target, argumentsList) {
-            const api = Reflect.construct(target, argumentsList) as object;
-            const instrumentedApi = api as {
-              batch(...requestGenerators: unknown[]): unknown;
-            };
-            const originalBatch = instrumentedApi.batch.bind(instrumentedApi);
-            instrumentedApi.batch = (...requestGenerators) => {
-              batchSizes.push(requestGenerators.length);
-              return originalBatch(...requestGenerators);
-            };
-            return api;
-          },
-        });
-        return { ...sync, API };
-      },
-    };
-    const backend = await createBackend(fixture, {}, instrumentedLoaders);
-    try {
-      await backend.initialize();
-      batchSizes.length = 0;
-      const results = await backend.analyzeMany?.(
-        Object.keys(files).map((relativePath) => {
-          const fileName = path.join(fixture.root, relativePath);
-          return {
-            fileName,
-            revision: 1,
-            source: readFileSync(fileName, "utf-8"),
-          };
-        }),
+        ]),
       );
-      expect(results).toHaveLength(257);
-      expect(results?.every(({ status }) => status === "ok")).toBe(true);
-      expect(batchSizes).toEqual([256, 1]);
-    } finally {
-      await backend.dispose();
-    }
-  }, 30_000);
+      const fixture = createFixture(files);
+      const batchSizes: number[] = [];
+      const backend = await createBackend(
+        fixture,
+        options,
+        recordBatchSizes(batchSizes),
+      );
+      try {
+        await backend.initialize();
+        batchSizes.length = 0;
+        const results = await backend.analyzeMany?.(
+          Object.keys(files).map((relativePath) => {
+            const fileName = normalizeBoundaryPath(
+              path.join(fixture.root, relativePath),
+            );
+            return {
+              fileName,
+              revision: 1,
+              source: readFileSync(fileName, "utf-8"),
+            };
+          }),
+        );
+        expect(results).toHaveLength(257);
+        expect(results?.every(({ status }) => status === "ok")).toBe(true);
+        expect(batchSizes).toEqual(expected);
+      } finally {
+        await backend.dispose();
+      }
+    },
+    30_000,
+  );
 
   it("reports native timing and request profiles to the benchmark harness", async () => {
     const fixture = createFixture({

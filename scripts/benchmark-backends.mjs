@@ -55,6 +55,7 @@ const PROFILE_MATRIX = [
 const HELP_TEXT = `Usage: node ./scripts/benchmark-backends.mjs [options]
 
 Options:
+  --inherit-react-props   Include inherited React button props in the fixture
   --components <number>   Components in the generated fixture
   --projects <number>     Referenced projects in the generated fixture
   --iterations <number>   Fresh child-process runs per engine. Default: ${DEFAULT_ITERATIONS}
@@ -85,6 +86,7 @@ function parseArguments(arguments_) {
     componentCount: DEFAULT_COMPONENT_COUNT,
     edits: DEFAULT_EDIT_COUNT,
     iterations: DEFAULT_ITERATIONS,
+    inheritReactProps: false,
     keepTemp: false,
     label: "working-tree",
     modes: [...DEFAULT_MODES],
@@ -121,6 +123,9 @@ function parseArguments(arguments_) {
         break;
       case "--iterations":
         options.iterations = Number(arguments_[++index]);
+        break;
+      case "--inherit-react-props":
+        options.inheritReactProps = true;
         break;
       case "--keep-temp":
         options.keepTemp = true;
@@ -230,7 +235,11 @@ function writeSharedRevision(fileName, revision) {
   utimesSync(fileName, modifiedTime / 1_000, modifiedTime / 1_000);
 }
 
-function createBenchmarkWorkspace(componentCount, projectCount) {
+function createBenchmarkWorkspace(
+  componentCount,
+  projectCount,
+  inheritReactProps,
+) {
   // Keep generated sources on the checkout volume. Older plugin revisions use
   // path.relative during filtering, which cannot represent a Windows path on a
   // different drive (for example, a D: Actions checkout and C: runner temp).
@@ -302,8 +311,8 @@ function createBenchmarkWorkspace(componentCount, projectCount) {
         componentFile,
         `import type { SharedProps } from "../../../shared/shared-types";
 import type { ProjectProps } from "./project-types";
-
-export interface ${componentName}Props extends SharedProps, ProjectProps {
+${inheritReactProps ? 'import type { ComponentPropsWithoutRef } from "react";\n' : ""}
+export interface ${componentName}Props extends SharedProps, ProjectProps${inheritReactProps ? ', ComponentPropsWithoutRef<"button">' : ""} {
   /** Visible label for ${componentName}. */
   label: string;
   /** Local visual variant. */
@@ -1529,7 +1538,7 @@ function compareTargetMetrics(results, targets, modes) {
 
 function printSummary(result) {
   console.log(
-    `Backend benchmark: ${result.fixture.componentCount} components across ${result.fixture.projectCount} projects; ${result.edits} edits x ${result.iterations} runs`,
+    `Backend benchmark: ${result.fixture.componentCount} components across ${result.fixture.projectCount} projects${result.fixture.inheritReactProps ? " with React button props" : ""}; ${result.edits} edits x ${result.iterations} runs`,
   );
   for (const backend of result.results) {
     const { adapter, cold, core, edits, memory } = backend.metrics;
@@ -1605,6 +1614,7 @@ async function runSingleBenchmark(options) {
   const workspace = createBenchmarkWorkspace(
     options.componentCount,
     options.projectCount,
+    options.inheritReactProps,
   );
   const targets = [
     { label: options.label, pluginEntry: options.pluginEntry },
@@ -1688,6 +1698,7 @@ async function runSingleBenchmark(options) {
       executionOrder,
       fixture: {
         componentCount: options.componentCount,
+        inheritReactProps: options.inheritReactProps,
         projectCount: options.projectCount,
         sharedDependencyFanout: options.componentCount,
         workload:

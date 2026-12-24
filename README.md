@@ -292,6 +292,14 @@ timings, add `--native-request-profile` when running
 `scripts/benchmark-backends.mjs`. The resulting JSON separates physical
 transport calls from logical requests carried inside TypeScript batch calls.
 
+Use `--inherit-react-props` to have each component extend
+`ComponentPropsWithoutRef<"button">`. This exercises shared prop lookups while
+the default filter omits React's declarations from the generated documentation.
+
+```sh
+yarn benchmark:backends --modes native --inherit-react-props --components 48 --projects 3 --iterations 4 --edits 10
+```
+
 ### Storybook browser benchmark
 
 Run the Storybook 10/Vite playground benchmark with headless Chromium:
